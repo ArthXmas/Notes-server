@@ -1,0 +1,483 @@
+'use strict';
+
+const crypto = require('crypto');
+const express = require('express');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const { open } = require('./db');
+
+const TOKEN_LIFETIME = process.env.TOKEN_LIFETIME || '180d'; // long, so phones stay signed in offline
+const MAX_NOTE_LENGTH = 20000;
+const MAX_SYNC_BATCH = 500;
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const isUuid = (v) =>
+  typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+const isIsoDate = (v) => typeof v === 'string' && !Number.isNaN(Date.parse(v));
+const bool = (v) => (v ? 1 : 0);
+
+function createApp({ dataDir = process.env.DATA_DIR || './data', jwtSecret = process.env.JWT_SECRET, allowRegistration = process.env.ALLOW_REGISTRATION === 'true' } = {}) {
+  const store = open(dataDir);
+  const { db, nextVersion, currentVersion, getMeta, setMeta } = store;
+
+  // Use the configured secret, or generate one once and keep it in the database.
+  if (!jwtSecret) {
+    const row = getMeta.get('jwt_secret');
+    jwtSecret = row ? row.value : crypto.randomBytes(48).toString('hex');
+    if (!row) setMeta.run('jwt_secret', jwtSecret);
+  }
+
+  // ---------- serializers (DB snake_case -> API camelCase) ----------
+  const userOut = (u) => ({ id: u.id, username: u.username, displayName: u.display_name, isAdmin: !!u.is_admin, createdAt: u.created_at });
+  const listTypeOut = (r) => ({ id: r.id, name: r.name, parentId: r.parent_id, joint: r.owner_id == null, ownerId: r.owner_id, sortOrder: r.sort_order, version: r.version, updatedAt: r.updated_at, deleted: !!r.deleted });
+  const priorityOut = (r) => ({ id: r.id, name: r.name, rank: r.rank, color: r.color, version: r.version, updatedAt: r.updated_at, deleted: !!r.deleted });
+  const noteOut = (r) => ({
+    id: r.id, userId: r.user_id, author: r.author ?? undefined, text: r.text, listTypeId: r.list_type_id, priorityId: r.priority_id,
+    done: !!r.done, createdAt: r.created_at, updatedAt: r.updated_at, version: r.version, deleted: !!r.deleted,
+  });
+
+  // SQL for "user @me can see note n" (needs: LEFT JOIN list_types lt ON lt.id = n.list_type_id)
+  const VISIBLE = '(n.user_id = @me OR (n.list_type_id IS NOT NULL AND lt.owner_id IS NULL))';
+
+  // ---------- prepared statements ----------
+  const q = {
+    userCount: db.prepare('SELECT COUNT(*) AS n FROM users'),
+    userByName: db.prepare('SELECT * FROM users WHERE username = ?'),
+    userById: db.prepare('SELECT * FROM users WHERE id = ?'),
+    allUsers: db.prepare('SELECT * FROM users ORDER BY created_at'),
+    insertUser: db.prepare('INSERT INTO users(id, username, display_name, password_hash, is_admin, created_at) VALUES(?,?,?,?,?,?)'),
+    setPassword: db.prepare('UPDATE users SET password_hash = ? WHERE id = ?'),
+
+    listTypes: db.prepare('SELECT * FROM list_types WHERE deleted = 0 AND (owner_id IS NULL OR owner_id = ?) ORDER BY sort_order, name'),
+    listTypeById: db.prepare('SELECT * FROM list_types WHERE id = ?'),
+    insertListType: db.prepare('INSERT INTO list_types(id, name, parent_id, owner_id, sort_order, version, updated_at) VALUES(?,?,?,?,?,?,?)'),
+    updateListType: db.prepare('UPDATE list_types SET name = ?, parent_id = ?, sort_order = ?, version = ?, updated_at = ? WHERE id = ?'),
+    deleteListType: db.prepare('UPDATE list_types SET deleted = 1, version = ?, updated_at = ? WHERE id = ?'),
+    listTypeChildren: db.prepare('SELECT id FROM list_types WHERE parent_id = ? AND deleted = 0'),
+    listTypesSince: db.prepare('SELECT * FROM list_types WHERE version > ? AND (owner_id IS NULL OR owner_id = ?) ORDER BY version'),
+
+    priorities: db.prepare('SELECT * FROM priorities WHERE deleted = 0 ORDER BY rank, name'),
+    priorityById: db.prepare('SELECT * FROM priorities WHERE id = ?'),
+    insertPriority: db.prepare('INSERT INTO priorities(id, name, rank, color, version, updated_at) VALUES(?,?,?,?,?,?)'),
+    updatePriority: db.prepare('UPDATE priorities SET name = ?, rank = ?, color = ?, version = ?, updated_at = ? WHERE id = ?'),
+    deletePriority: db.prepare('UPDATE priorities SET deleted = 1, version = ?, updated_at = ? WHERE id = ?'),
+    prioritiesSince: db.prepare('SELECT * FROM priorities WHERE version > ? ORDER BY version'),
+
+    noteById: db.prepare('SELECT * FROM notes WHERE id = ?'),
+    insertNote: db.prepare(`INSERT INTO notes(id, user_id, text, list_type_id, priority_id, done, created_at, updated_at, version, deleted)
+                            VALUES(@id, @user_id, @text, @list_type_id, @priority_id, @done, @created_at, @updated_at, @version, @deleted)`),
+    updateNote: db.prepare(`UPDATE notes SET text = @text, list_type_id = @list_type_id, priority_id = @priority_id, done = @done,
+                            updated_at = @updated_at, version = @version, deleted = @deleted WHERE id = @id`),
+    notesSince: db.prepare(`SELECT n.*, u.display_name AS author FROM notes n JOIN users u ON u.id = n.user_id
+                            LEFT JOIN list_types lt ON lt.id = n.list_type_id
+                            WHERE n.version > @since AND ${VISIBLE} ORDER BY n.version`),
+    // Notes that changed but this user can no longer see (moved to someone's personal list):
+    // tell the phone to drop them.
+    hiddenSince: db.prepare(`SELECT n.id, n.version FROM notes n LEFT JOIN list_types lt ON lt.id = n.list_type_id
+                             WHERE n.version > @since AND NOT ${VISIBLE}`),
+  };
+
+  // A note is visible to its author, and to everyone when it sits in a joint list.
+  function canSee(note, user) {
+    if (!note) return false;
+    if (note.user_id === user.id) return true;
+    if (!note.list_type_id) return false;
+    const lt = q.listTypeById.get(note.list_type_id);
+    return !!lt && lt.owner_id == null;
+  }
+  const canSeeListType = (lt, user) => !!lt && !lt.deleted && (lt.owner_id == null || lt.owner_id === user.id);
+
+  function hashPassword(pw) {
+    if (typeof pw !== 'string' || pw.length < 8) throw new HttpError(400, 'Password must be at least 8 characters');
+    return bcrypt.hashSync(pw, 10);
+  }
+
+  function createUser({ username, password, displayName, isAdmin }) {
+    if (typeof username !== 'string' || !/^[a-zA-Z0-9_.-]{2,40}$/.test(username)) {
+      throw new HttpError(400, 'Username must be 2-40 letters, numbers, dots, dashes or underscores');
+    }
+    if (q.userByName.get(username)) throw new HttpError(409, 'That username is taken');
+    const id = crypto.randomUUID();
+    q.insertUser.run(id, username, (displayName || username).toString().slice(0, 80), hashPassword(password), bool(isAdmin), new Date().toISOString());
+    return q.userById.get(id);
+  }
+
+  const issueToken = (user) => jwt.sign({ sub: user.id }, jwtSecret, { expiresIn: TOKEN_LIFETIME });
+
+  // ---------- validation of list type / priority references ----------
+  // A note may go in any joint list, or in a personal list belonging to the note's author.
+  function checkListType(id, user, noteOwnerId = user.id) {
+    if (id == null) return null;
+    const lt = q.listTypeById.get(id);
+    if (!canSeeListType(lt, user)) throw new HttpError(400, `Unknown listTypeId ${id}`);
+    if (lt.owner_id != null && lt.owner_id !== noteOwnerId) throw new HttpError(400, "Can't move someone else's note into your personal list");
+    return id;
+  }
+  function checkPriority(id) {
+    if (id == null) return null;
+    const p = q.priorityById.get(id);
+    if (!p) throw new HttpError(400, `Unknown priorityId ${id}`);
+    return id;
+  }
+  function checkText(text) {
+    if (text == null) return '';
+    if (typeof text !== 'string') throw new HttpError(400, 'text must be a string');
+    if (text.length > MAX_NOTE_LENGTH) throw new HttpError(400, `text is longer than ${MAX_NOTE_LENGTH} characters`);
+    return text;
+  }
+
+  // All list type ids under (and including) a section, for "include sub-sections" filtering.
+  function descendants(rootId) {
+    const out = [rootId];
+    for (let i = 0; i < out.length; i++) {
+      for (const c of q.listTypeChildren.all(out[i])) out.push(c.id);
+    }
+    return out;
+  }
+
+  // =================================================================
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '2mb' }));
+
+  const route = (fn) => (req, res, next) => {
+    try {
+      const out = fn(req, res);
+      if (out !== undefined) res.json(out);
+    } catch (e) {
+      next(e);
+    }
+  };
+
+  function auth(req, _res, next) {
+    const header = req.get('authorization') || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+    if (!token) return next(new HttpError(401, 'Not signed in'));
+    try {
+      const payload = jwt.verify(token, jwtSecret);
+      const user = q.userById.get(payload.sub);
+      if (!user) return next(new HttpError(401, 'Account no longer exists'));
+      req.user = user;
+      next();
+    } catch {
+      next(new HttpError(401, 'Sign-in expired, please sign in again'));
+    }
+  }
+  const adminOnly = (req, _res, next) => (req.user.is_admin ? next() : next(new HttpError(403, 'Admins only')));
+
+  // ---------- public ----------
+  app.get('/api/health', route(() => ({ ok: true, version: currentVersion() })));
+
+  app.get('/api/auth/status', route(() => {
+    const needsSetup = q.userCount.get().n === 0;
+    return { needsSetup, registrationOpen: needsSetup || allowRegistration };
+  }));
+
+  app.post('/api/auth/register', route((req) => {
+    const first = q.userCount.get().n === 0;
+    if (!first && !allowRegistration) throw new HttpError(403, 'Registration is closed. Ask the admin to create your account.');
+    const user = createUser({ ...req.body, isAdmin: first }); // the first account becomes the admin
+    return { token: issueToken(user), user: userOut(user) };
+  }));
+
+  app.post('/api/auth/login', route((req) => {
+    const { username, password } = req.body || {};
+    const user = typeof username === 'string' ? q.userByName.get(username) : null;
+    if (!user || typeof password !== 'string' || !bcrypt.compareSync(password, user.password_hash)) {
+      throw new HttpError(401, 'Wrong username or password');
+    }
+    return { token: issueToken(user), user: userOut(user) };
+  }));
+
+  // ---------- everything below needs a token ----------
+  app.use('/api', auth);
+
+  app.get('/api/me', route((req) => userOut(req.user)));
+
+  app.put('/api/me/password', route((req) => {
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof currentPassword !== 'string' || !bcrypt.compareSync(currentPassword, req.user.password_hash)) {
+      throw new HttpError(401, 'Current password is wrong');
+    }
+    q.setPassword.run(hashPassword(newPassword), req.user.id);
+    return { ok: true };
+  }));
+
+  app.get('/api/users', adminOnly, route(() => q.allUsers.all().map(userOut)));
+  app.post('/api/users', adminOnly, route((req, res) => {
+    const user = createUser(req.body || {});
+    res.status(201);
+    return userOut(user);
+  }));
+
+  // ---------- list types (sections / sub-sections) ----------
+  app.get('/api/list-types', route((req) => q.listTypes.all(req.user.id).map(listTypeOut)));
+
+  // { name, parentId?, sortOrder?, personal? }  personal: true = only you see it. Sub-sections of a
+  // personal list are personal too.
+  app.post('/api/list-types', route((req, res) => {
+    const { name, parentId = null, sortOrder = 0, personal = false } = req.body || {};
+    if (typeof name !== 'string' || !name.trim()) throw new HttpError(400, 'name is required');
+    let ownerId = personal ? req.user.id : null;
+    if (parentId != null) {
+      const parent = q.listTypeById.get(parentId);
+      if (!canSeeListType(parent, req.user)) throw new HttpError(400, `Unknown parentId ${parentId}`);
+      if (parent.owner_id != null) ownerId = parent.owner_id;
+    }
+    const id = crypto.randomUUID();
+    q.insertListType.run(id, name.trim(), parentId, ownerId, Number(sortOrder) || 0, nextVersion(), new Date().toISOString());
+    res.status(201);
+    return listTypeOut(q.listTypeById.get(id));
+  }));
+
+  app.patch('/api/list-types/:id', route((req) => {
+    const cur = q.listTypeById.get(req.params.id);
+    if (!canSeeListType(cur, req.user)) throw new HttpError(404, 'List type not found');
+    const b = req.body || {};
+    const name = b.name !== undefined ? String(b.name).trim() : cur.name;
+    if (!name) throw new HttpError(400, 'name cannot be empty');
+    const parentId = b.parentId !== undefined ? b.parentId : cur.parent_id;
+    if (parentId) {
+      const parent = q.listTypeById.get(parentId);
+      if (!canSeeListType(parent, req.user)) throw new HttpError(400, `Unknown parentId ${parentId}`);
+      if (parent.owner_id !== cur.owner_id) throw new HttpError(400, 'Joint and personal lists cannot be nested inside each other');
+      if (descendants(cur.id).includes(parentId)) throw new HttpError(400, 'A section cannot be inside itself');
+    }
+    const sortOrder = b.sortOrder !== undefined ? Number(b.sortOrder) || 0 : cur.sort_order;
+    q.updateListType.run(name, parentId, sortOrder, nextVersion(), new Date().toISOString(), cur.id);
+    return listTypeOut(q.listTypeById.get(cur.id));
+  }));
+
+  app.delete('/api/list-types/:id', route((req) => {
+    const cur = q.listTypeById.get(req.params.id);
+    if (!canSeeListType(cur, req.user)) throw new HttpError(404, 'List type not found');
+    if (q.listTypeChildren.all(cur.id).length) throw new HttpError(409, 'Delete or move its sub-sections first');
+    q.deleteListType.run(nextVersion(), new Date().toISOString(), cur.id);
+    return { ok: true };
+  }));
+
+  // ---------- priorities ----------
+  app.get('/api/priorities', route(() => q.priorities.all().map(priorityOut)));
+
+  app.post('/api/priorities', route((req, res) => {
+    const { name, rank = 0, color = null } = req.body || {};
+    if (typeof name !== 'string' || !name.trim()) throw new HttpError(400, 'name is required');
+    const id = crypto.randomUUID();
+    q.insertPriority.run(id, name.trim(), Number(rank) || 0, color, nextVersion(), new Date().toISOString());
+    res.status(201);
+    return priorityOut(q.priorityById.get(id));
+  }));
+
+  app.patch('/api/priorities/:id', route((req) => {
+    const cur = q.priorityById.get(req.params.id);
+    if (!cur || cur.deleted) throw new HttpError(404, 'Priority not found');
+    const b = req.body || {};
+    const name = b.name !== undefined ? String(b.name).trim() : cur.name;
+    if (!name) throw new HttpError(400, 'name cannot be empty');
+    q.updatePriority.run(name, b.rank !== undefined ? Number(b.rank) || 0 : cur.rank, b.color !== undefined ? b.color : cur.color,
+      nextVersion(), new Date().toISOString(), cur.id);
+    return priorityOut(q.priorityById.get(cur.id));
+  }));
+
+  app.delete('/api/priorities/:id', route((req) => {
+    const cur = q.priorityById.get(req.params.id);
+    if (!cur || cur.deleted) throw new HttpError(404, 'Priority not found');
+    q.deletePriority.run(nextVersion(), new Date().toISOString(), cur.id);
+    return { ok: true };
+  }));
+
+  // ---------- notes (online use; the phone normally uses /api/sync) ----------
+  // Search and filter: ?q=milk&listTypeId=..&includeSubsections=true&priorityId=a,b&done=false&owner=me|joint|personal
+  app.get('/api/notes', route((req) => {
+    const where = ['n.deleted = 0', VISIBLE];
+    const params = { me: req.user.id };
+    const { q: text, listTypeId, priorityId, done, owner } = req.query;
+    if (text) {
+      where.push("n.text LIKE @text ESCAPE '\\'");
+      params.text = `%${String(text).replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+    }
+    if (listTypeId) {
+      const ids = req.query.includeSubsections === 'false' ? [String(listTypeId)] : descendants(String(listTypeId));
+      where.push(`n.list_type_id IN (${ids.map((_, i) => `@lt${i}`).join(',')})`);
+      ids.forEach((id, i) => (params[`lt${i}`] = id));
+    }
+    if (priorityId) {
+      const ids = String(priorityId).split(',');
+      where.push(`n.priority_id IN (${ids.map((_, i) => `@p${i}`).join(',')})`);
+      ids.forEach((id, i) => (params[`p${i}`] = id));
+    }
+    if (done === 'true' || done === 'false') {
+      where.push('n.done = @done');
+      params.done = done === 'true' ? 1 : 0;
+    }
+    if (owner === 'me') where.push('n.user_id = @me');
+    if (owner === 'joint') where.push('(n.list_type_id IS NOT NULL AND lt.owner_id IS NULL)');
+    if (owner === 'personal') where.push('(lt.owner_id IS NOT NULL OR n.list_type_id IS NULL)');
+    const rows = db.prepare(`
+      SELECT n.*, u.display_name AS author FROM notes n
+      JOIN users u ON u.id = n.user_id
+      LEFT JOIN list_types lt ON lt.id = n.list_type_id
+      LEFT JOIN priorities p ON p.id = n.priority_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY n.done, COALESCE(p.rank, 999), n.updated_at DESC
+      LIMIT 1000`).all(params);
+    return rows.map(noteOut);
+  }));
+
+  app.post('/api/notes', route((req, res) => {
+    const b = req.body || {};
+    const now = new Date().toISOString();
+    const id = b.id !== undefined ? b.id : crypto.randomUUID();
+    if (!isUuid(id)) throw new HttpError(400, 'id must be a UUID');
+    if (q.noteById.get(id)) throw new HttpError(409, 'A note with that id already exists');
+    q.insertNote.run({
+      id, user_id: req.user.id, text: checkText(b.text), list_type_id: checkListType(b.listTypeId ?? null, req.user),
+      priority_id: checkPriority(b.priorityId ?? null), done: bool(b.done),
+      created_at: isIsoDate(b.createdAt) ? b.createdAt : now, updated_at: now, version: nextVersion(), deleted: 0,
+    });
+    res.status(201);
+    return noteOut(q.noteById.get(id));
+  }));
+
+  app.patch('/api/notes/:id', route((req) => {
+    const cur = q.noteById.get(req.params.id);
+    if (!canSee(cur, req.user) || cur.deleted) throw new HttpError(404, 'Note not found');
+    const b = req.body || {};
+    q.updateNote.run({
+      id: cur.id,
+      text: b.text !== undefined ? checkText(b.text) : cur.text,
+      list_type_id: b.listTypeId !== undefined ? checkListType(b.listTypeId, req.user, cur.user_id) : cur.list_type_id,
+      priority_id: b.priorityId !== undefined ? checkPriority(b.priorityId) : cur.priority_id,
+      done: b.done !== undefined ? bool(b.done) : cur.done,
+      updated_at: new Date().toISOString(), version: nextVersion(), deleted: 0,
+    });
+    return noteOut(q.noteById.get(cur.id));
+  }));
+
+  app.delete('/api/notes/:id', route((req) => {
+    const cur = q.noteById.get(req.params.id);
+    if (!canSee(cur, req.user) || cur.deleted) throw new HttpError(404, 'Note not found');
+    q.updateNote.run({ ...cur, updated_at: new Date().toISOString(), version: nextVersion(), deleted: 1 });
+    return { ok: true };
+  }));
+
+  // ---------- Lists page: sections > sub-sections > notes ----------
+  app.get('/api/lists', route((req) => {
+    const types = q.listTypes.all(req.user.id);
+    const notes = db.prepare(`
+      SELECT n.*, u.display_name AS author FROM notes n
+      JOIN users u ON u.id = n.user_id
+      LEFT JOIN list_types lt ON lt.id = n.list_type_id
+      LEFT JOIN priorities p ON p.id = n.priority_id
+      WHERE n.deleted = 0 AND ${VISIBLE}
+      ORDER BY n.done, COALESCE(p.rank, 999), n.updated_at DESC`).all({ me: req.user.id });
+    const nodes = new Map(types.map((t) => [t.id, { ...listTypeOut(t), notes: [], children: [] }]));
+    const roots = [];
+    for (const t of types) {
+      const node = nodes.get(t.id);
+      if (t.parent_id && nodes.has(t.parent_id)) nodes.get(t.parent_id).children.push(node);
+      else roots.push(node);
+    }
+    const unfiled = [];
+    for (const n of notes) {
+      const node = n.list_type_id && nodes.get(n.list_type_id);
+      (node ? node.notes : unfiled).push(noteOut(n));
+    }
+    return { sections: roots, unfiled };
+  }));
+
+  // ---------- offline sync ----------
+  // Pull: GET /api/sync?since=<cursor>. Returns everything that changed after the cursor,
+  // including deletions (deleted: true), plus a new cursor to store on the phone.
+  app.get('/api/sync', route((req) => {
+    const since = Math.max(0, parseInt(req.query.since, 10) || 0);
+    const cursor = currentVersion();
+    const notes = q.notesSince.all({ since, me: req.user.id }).map(noteOut);
+    // Changed notes this user can't see any more: the phone should drop them if it has them.
+    const removed = q.hiddenSince.all({ since, me: req.user.id }).map((r) => r.id);
+    return {
+      cursor,
+      notes,
+      removedNoteIds: removed,
+      listTypes: q.listTypesSince.all(since, req.user.id).map(listTypeOut),
+      priorities: q.prioritiesSince.all(since).map(priorityOut),
+    };
+  }));
+
+  // Push: POST /api/sync { notes: [ { id, text, listTypeId, priorityId, done, deleted,
+  //                                   createdAt, updatedAt, baseVersion } ] }
+  // baseVersion = the note's version the phone last saw (0 or missing for a brand-new note).
+  // If the server copy changed since then, it is a conflict: the edit with the later updatedAt wins,
+  // and the response says which side won so the phone can update its copy.
+  app.post('/api/sync', route((req) => {
+    const incoming = (req.body && req.body.notes) || [];
+    if (!Array.isArray(incoming)) throw new HttpError(400, 'notes must be an array');
+    if (incoming.length > MAX_SYNC_BATCH) throw new HttpError(413, `Send at most ${MAX_SYNC_BATCH} notes per request`);
+
+    const results = [];
+    db.transaction(() => {
+      for (const c of incoming) {
+        if (!c || !isUuid(c.id)) { results.push({ id: c && c.id, status: 'rejected', error: 'id must be a UUID' }); continue; }
+        try {
+          const updatedAt = isIsoDate(c.updatedAt) ? new Date(c.updatedAt).toISOString() : new Date().toISOString();
+          const cur = q.noteById.get(c.id);
+
+          if (!cur) {
+            q.insertNote.run({
+              id: c.id, user_id: req.user.id, text: checkText(c.text), list_type_id: checkListType(c.listTypeId ?? null, req.user),
+              priority_id: checkPriority(c.priorityId ?? null), done: bool(c.done),
+              created_at: isIsoDate(c.createdAt) ? c.createdAt : updatedAt, updated_at: updatedAt, version: nextVersion(), deleted: bool(c.deleted),
+            });
+            results.push({ id: c.id, status: 'applied', version: q.noteById.get(c.id).version });
+            continue;
+          }
+
+          if (!canSee(cur, req.user)) { results.push({ id: c.id, status: 'rejected', error: 'Not your note' }); continue; }
+
+          const base = Number(c.baseVersion) || 0;
+          const conflict = cur.version > base;
+          if (conflict && cur.updated_at >= updatedAt) {
+            // Server copy is newer: keep it, send it back to the phone.
+            results.push({ id: c.id, status: 'conflict', winner: 'server', note: noteOut({ ...cur, author: q.userById.get(cur.user_id).display_name }) });
+            continue;
+          }
+          q.updateNote.run({
+            id: c.id,
+            text: c.text !== undefined ? checkText(c.text) : cur.text,
+            list_type_id: c.listTypeId !== undefined ? checkListType(c.listTypeId, req.user, cur.user_id) : cur.list_type_id,
+            priority_id: c.priorityId !== undefined ? checkPriority(c.priorityId) : cur.priority_id,
+            done: c.done !== undefined ? bool(c.done) : cur.done,
+            updated_at: updatedAt, version: nextVersion(), deleted: c.deleted !== undefined ? bool(c.deleted) : cur.deleted,
+          });
+          const version = q.noteById.get(c.id).version;
+          results.push(conflict ? { id: c.id, status: 'conflict', winner: 'client', version } : { id: c.id, status: 'applied', version });
+        } catch (e) {
+          if (!(e instanceof HttpError)) throw e;
+          results.push({ id: c.id, status: 'rejected', error: e.message });
+        }
+      }
+    })();
+    return { results, cursor: currentVersion() };
+  }));
+
+  // ---------- errors ----------
+  app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found')));
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, _req, res, _next) => {
+    if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Body is not valid JSON' });
+    const status = err.status || 500;
+    if (status >= 500) console.error(err);
+    res.status(status).json({ error: status >= 500 ? 'Server error' : err.message });
+  });
+
+  app.locals.store = store;
+  return app;
+}
+
+module.exports = { createApp };

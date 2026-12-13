@@ -1,0 +1,14 @@
+# Paste this into HexOS / TrueNAS: Apps > Discover Apps > ⋮ > Install via YAML.
+# Replace YOUR-GITHUB-USERNAME and the data path before installing.
+services:
+  notes-server:
+    image: ghcr.io/YOUR-GITHUB-USERNAME/notes-server:latest
+    container_name: notes-server
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      ALLOW_REGISTRATION: "false"
+    volumes:
+      # A folder on your storage pool. It must be writable by user ID 1000.
+      - /mnt/YOUR-POOL/apps/notes-server:/data

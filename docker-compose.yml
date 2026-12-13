@@ -1,0 +1,17 @@
+services:
+  notes-server:
+    build: .
+    image: notes-server:latest
+    container_name: notes-server
+    restart: unless-stopped
+    ports:
+      - "8080:8080"          # change the left number if 8080 is already used on your server
+    environment:
+      # Set to "true" to let anyone who can reach the server create an account.
+      # Leave "false" and add family members from the admin account instead.
+      ALLOW_REGISTRATION: "false"
+      # Optional: set your own long random secret. If empty, one is generated and kept in /data.
+      JWT_SECRET: ""
+    volumes:
+      # Where the database lives. Point this at a folder on your HexOS storage pool.
+      - ./data:/data
