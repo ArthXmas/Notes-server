@@ -23,7 +23,7 @@ HexOS runs on TrueNAS, so it can run this as a custom Docker app. There are two 
 ### Option A: Install via YAML (no command line)
 
 1. On GitHub, open the repo's **Actions** tab and check that "Build server image" has run successfully.
-   It publishes the image to `ghcr.io/<your-github-username>/notes-server`.
+   It publishes the image to `ghcr.io/arthxmas/notes-server`.
 2. On GitHub, open your profile > **Packages** > `notes-server` > **Package settings**, and either
    make the package public (it contains only the server code, no data or passwords) or keep it
    private and add registry credentials on TrueNAS (a GitHub token with `read:packages`).
@@ -31,13 +31,13 @@ HexOS runs on TrueNAS, so it can run this as a custom Docker app. There are two 
    and give user ID 1000 write access to it (`chown 1000:1000 /mnt/<pool>/apps/notes-server`).
 4. Open the TrueNAS web UI (HexOS links to it under advanced settings), then go to
    **Apps > Discover Apps > ⋮ > Install via YAML**.
-5. Paste the contents of `docker-compose.hexos.yml`, replacing `YOUR-GITHUB-USERNAME` and the
+5. Paste the contents of `docker-compose.hexos.yml`, replacing the
    `/mnt/YOUR-POOL/...` path, name the app `notes-server`, and save.
 
 ### Option B: Build on the server from a shell
 
 ```sh
-git clone https://github.com/<you>/notes-server.git
+git clone https://github.com/ArthXmas/Notes-server.git
 cd notes-server
 docker compose up -d --build
 ```
