@@ -36,6 +36,7 @@
         <label for="auth-pass">Password</label>
         <input id="auth-pass" name="password" type="password" autocomplete="current-password" required minlength="8">
       </div>
+      <label class="checkline" for="auth-remember"><input type="checkbox" id="auth-remember" checked> Keep me signed in</label>
       <p id="auth-error" class="error" role="alert" hidden></p>
       <button type="submit" class="btn-primary" id="auth-submit">Sign in</button>
     </form>
@@ -178,6 +179,16 @@
       <button type="submit" class="btn-primary" id="list-form-save">Add</button>
     </div>
   </form>
+</dialog>
+
+<!-- Recently deleted lists -->
+<dialog id="bin-dialog" class="sheet">
+  <div class="sheet-menu">
+    <h2>Recently deleted</h2>
+    <p class="muted small">Deleted lists, with their sub-sections and notes, stay here for 30 days.</p>
+    <div id="bin-list"></div>
+    <button type="button" class="btn-secondary" id="bin-close">Close</button>
+  </div>
 </dialog>
 
 <div id="toast" class="toast" role="status" hidden>

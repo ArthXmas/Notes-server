@@ -7,8 +7,11 @@
 (() => {
   // ---------------------------------------------------------------- storage
   const KEY = 'notes-app-v1';
+  const TOKEN_KEY = KEY + '-session-token';
   const blank = () => ({
     token: null, user: null, cursor: 0,
+    remember: true,       // "Keep me signed in": false keeps the token only until the app is closed
+    tokenAt: null,        // when the token was issued, to renew it now and then
     notes: {},            // id -> note (server shape) + local flags: dirty, error
     listTypes: {},        // id -> list type
     priorities: {},       // id -> priority
@@ -17,10 +20,22 @@
   });
   let S = load();
   function load() {
-    try { return Object.assign(blank(), JSON.parse(localStorage.getItem(KEY)) || {}); } catch { return blank(); }
+    let s;
+    try { s = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY)) || {}); } catch { s = blank(); }
+    if (!s.remember) { try { s.token = sessionStorage.getItem(TOKEN_KEY); } catch { s.token = null; } }
+    return s;
   }
   function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { console.warn('Could not save', e); }
+    try {
+      // Without "Keep me signed in" the token lives in sessionStorage, which is cleared when the app is closed.
+      if (S.remember) {
+        sessionStorage.removeItem(TOKEN_KEY);
+        localStorage.setItem(KEY, JSON.stringify(S));
+      } else {
+        if (S.token) sessionStorage.setItem(TOKEN_KEY, S.token); else sessionStorage.removeItem(TOKEN_KEY);
+        localStorage.setItem(KEY, JSON.stringify({ ...S, token: null }));
+      }
+    } catch (e) { console.warn('Could not save', e); }
   }
 
   // ---------------------------------------------------------------- helpers
@@ -124,7 +139,8 @@
     .sort((a, b) => (a.sortOrder - b.sortOrder) || a.name.localeCompare(b.name));
   const prios = () => Object.values(S.priorities).filter((p) => !p.deleted)
     .sort((a, b) => (a.rank - b.rank) || a.name.localeCompare(b.name));
-  const visibleNotes = () => Object.values(S.notes).filter((n) => !n.deleted);
+  const inBin = (n) => !!(n.listTypeId && S.listTypes[n.listTypeId] && S.listTypes[n.listTypeId].deleted);
+  const visibleNotes = () => Object.values(S.notes).filter((n) => !n.deleted && !inBin(n));
   const childrenOf = (id) => lists().filter((l) => l.parentId === id);
   const roots = () => { const ids = new Set(lists().map((l) => l.id)); return lists().filter((l) => !l.parentId || !ids.has(l.parentId)); };
   function listLabel(id) {
@@ -222,10 +238,11 @@
         }
         // Tidy: forget deleted items that are fully synced.
         for (const [id, n] of Object.entries(S.notes)) if (n.deleted && !n.dirty) delete S.notes[id];
-        for (const [id, l] of Object.entries(S.listTypes)) if (l.deleted) delete S.listTypes[id];
+        // Deleted lists are kept (hidden) so their notes can come back if the list is restored.
         for (const [id, p] of Object.entries(S.priorities)) if (p.deleted) delete S.priorities[id];
         S.cursor = d.cursor;
         S.lastSync = nowIso();
+        renewToken();
         save();
         syncState = { status: 'idle' };
       } catch (e) {
@@ -287,7 +304,8 @@
   }
   $('auth-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const body = { username: $('auth-user').value.trim(), password: $('auth-pass').value };
+    const remember = $('auth-remember').checked;
+    const body = { username: $('auth-user').value.trim(), password: $('auth-pass').value, remember };
     if (authMode === 'setup') body.displayName = $('auth-display').value.trim() || body.username;
     $('auth-submit').disabled = true;
     try {
@@ -295,6 +313,7 @@
       const keepLast = S.user && S.user.id === r.user.id;
       if (!keepLast) S = blank();
       S.token = r.token; S.user = r.user;
+      S.remember = remember; S.tokenAt = nowIso();
       save();
       $('auth-pass').value = '';
       location.hash = '#home';
@@ -305,6 +324,17 @@
       $('auth-error').hidden = false;
     } finally { $('auth-submit').disabled = false; }
   });
+  // Keep me signed in: swap the token for a fresh one about once a day while the app is in use.
+  let renewing = false;
+  async function renewToken() {
+    if (!S.remember || !S.token || renewing) return;
+    if (S.tokenAt && Date.now() - Date.parse(S.tokenAt) < 86400000) return;
+    renewing = true;
+    try {
+      const r = await api('POST', '/api/auth/refresh');
+      if (r && r.token) { S.token = r.token; S.tokenAt = nowIso(); save(); }
+    } catch { /* try again after the next sync */ } finally { renewing = false; }
+  }
   function signOut(msg) {
     const pending = pendingCount();
     if (msg === undefined && pending && !confirm(`${pending} note(s) haven't reached the server yet and will be lost. Sign out anyway?`)) return;
@@ -494,6 +524,7 @@
     }
     // Notes with no list (or a list that was deleted) are only visible to their author.
     const unfiled = all.filter((n) => (!n.listTypeId || !S.listTypes[n.listTypeId]) && match(n));
+    // (Notes in deleted lists are in Recently deleted, not here.)
     if (unfiled.length && F.owner !== 'shared') {
       total += unfiled.length;
       blocks.push(`<section class="section"><div class="section-head" style="cursor:default"><span class="name">Unfiled</span><span class="count">${unfiled.length}</span></div>
@@ -505,6 +536,9 @@
     blocks.push(`<button type="button" class="btn-add-list" data-new-list="1">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       New list</button>`);
+    blocks.push(`<button type="button" class="btn-bin" data-bin="1">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
+      Recently deleted</button>`);
     $('lists-body').innerHTML = blocks.join('');
     $('total-label').textContent = total + (total === 1 ? ' note' : ' notes');
   }
@@ -516,6 +550,7 @@
     const manage = e.target.closest('[data-manage]');
     if (manage) return openListMenu(manage.dataset.manage);
     if (e.target.closest('[data-new-list]')) return openListForm({ mode: 'new' });
+    if (e.target.closest('[data-bin]')) return openBin();
     const sec = e.target.closest('[data-section]');
     if (sec) {
       const id = sec.dataset.section;
@@ -557,15 +592,50 @@
     if (b.dataset.menu === 'delete') deleteList(l);
   });
   function deleteList(l) {
-    if (childrenOf(l.id).length) {
-      toast(`Delete the sub-sections inside "${l.name}" first.`);
+    const ids = new Set([l.id]);
+    for (let grew = true; grew;) { grew = false; for (const x of lists()) if (x.parentId && ids.has(x.parentId) && !ids.has(x.id)) { ids.add(x.id); grew = true; } }
+    const n = visibleNotes().filter((x) => ids.has(x.listTypeId)).length;
+    const subs = ids.size - 1;
+    const what = [subs ? `${subs} sub-section${subs === 1 ? '' : 's'}` : '', n ? `${n} note${n === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+    if (!confirm(`Delete "${l.name}"${what ? ` with its ${what}` : ''}${l.joint ? ' for everyone' : ''}?\n\nYou can restore it from Recently deleted for 30 days.`)) return;
+    serverAction(() => api('DELETE', '/api/list-types/' + l.id), `Deleted "${l.name}". Restore it from Recently deleted.`);
+  }
+
+  // ---- Recently deleted (lists kept for 30 days)
+  async function openBin() {
+    $('bin-list').innerHTML = '<p class="muted">Loading…</p>';
+    $('bin-dialog').showModal();
+    let items;
+    try { items = await api('GET', '/api/list-types/deleted'); } catch (e) {
+      $('bin-list').innerHTML = `<p class="muted">${esc(e.message)}</p>`;
       return;
     }
-    const n = visibleNotes().filter((x) => x.listTypeId === l.id).length;
-    const who = l.joint ? ' for everyone' : '';
-    if (!confirm(`Delete "${l.name}"${who}?${n ? ` Its ${n} note${n === 1 ? '' : 's'} will move to Unfiled.` : ''}`)) return;
-    serverAction(() => api('DELETE', '/api/list-types/' + l.id), `Deleted "${l.name}"`);
+    // Show each deletion once: sub-sections deleted together with their list come back with it.
+    const byId = new Map(items.map((x) => [x.id, x]));
+    const top = items.filter((x) => !(x.parentId && byId.has(x.parentId) && byId.get(x.parentId).deletedAt === x.deletedAt));
+    const subsOf = (x) => items.filter((y) => y !== x && y.deletedAt === x.deletedAt && isUnder(y, x, byId));
+    $('bin-list').innerHTML = top.length ? top.map((x) => {
+      const subs = subsOf(x);
+      const notes = x.noteCount + subs.reduce((a, y) => a + y.noteCount, 0);
+      const days = Math.max(0, Math.ceil((Date.parse(x.purgeAt) - Date.now()) / 86400000));
+      const parent = x.parentId && S.listTypes[x.parentId] ? listLabel(x.parentId) + ' › ' : '';
+      return `<div class="row bin-row"><span class="grow"><strong>${esc(parent + x.name)}</strong>
+        <span class="muted small" style="display:block">Deleted ${esc(ago(x.deletedAt).toLowerCase())} · ${notes} note${notes === 1 ? '' : 's'}${subs.length ? ` · ${subs.length} sub-section${subs.length === 1 ? '' : 's'}` : ''} · ${days} day${days === 1 ? '' : 's'} left</span></span>
+        <button type="button" class="link" data-restore="${esc(x.id)}">Restore</button></div>`;
+    }).join('') : '<p class="muted">Nothing here. Deleted lists stay here for 30 days.</p>';
   }
+  function isUnder(y, x, byId) {
+    for (let p = byId.get(y.parentId), i = 0; p && i < 50; p = byId.get(p.parentId), i++) if (p.id === x.id) return true;
+    return false;
+  }
+  $('bin-dialog').addEventListener('click', async (e) => {
+    if (e.target.closest('#bin-close')) return $('bin-dialog').close();
+    const b = e.target.closest('[data-restore]');
+    if (!b) return;
+    b.disabled = true;
+    const ok = await serverAction(() => api('POST', `/api/list-types/${b.dataset.restore}/restore`), 'Restored');
+    if (ok) { renderLists(); openBin(); } else b.disabled = false;
+  });
 
   let listForm = null;
   function openListForm(opts) {
@@ -708,6 +778,11 @@
         </form>
       </section>` : ''}
 
+      ${u.isAdmin ? `<section class="card">
+        <h2>Server</h2>
+        <div id="server-info"><p class="muted">Checking…</p></div>
+      </section>` : ''}
+
       ${standalone ? '' : `<section class="card">
         <h2>Put Notes on your home screen</h2>
         <ol class="steps">
@@ -718,7 +793,54 @@
     `;
     if (u.isAdmin && users === null) loadUsers();
     renderPush();
+    if (u.isAdmin) renderServerInfo();
   }
+
+  // ---- server version and updates (admin)
+  const RELEASE_URL = 'https://github.com/ArthXmas/Notes-server/releases/latest';
+  async function renderServerInfo() {
+    const el = $('server-info');
+    if (!el) return;
+    let info;
+    try { info = await api('GET', '/api/admin/server'); } catch (e) { el.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+    const built = info.builtAt ? `built ${new Date(info.builtAt).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` : 'local build';
+    el.innerHTML = `
+      <p>Version ${esc(info.version)}, ${esc(built)}${info.commit ? ` (${esc(info.commit)})` : ''}. Running from the ${info.runningFrom === 'zip' ? 'update zip' : 'server image'}.</p>
+      <p class="muted">Your lists and notes are kept through every update, and the database is backed up first${info.backups.length ? ` (${info.backups.length} backup${info.backups.length === 1 ? '' : 's'} so far)` : ''}.</p>
+      ${info.updatesAllowed ? `
+      <ol class="steps">
+        <li>Download <strong>notes-server.zip</strong> from the <a href="${RELEASE_URL}" target="_blank" rel="noopener">latest release</a>.</li>
+        <li>Choose it below. The server backs up, updates and restarts (about 20 seconds).</li>
+      </ol>
+      <label class="btn-secondary file-btn" for="update-file">Upload update zip</label>
+      <input type="file" id="update-file" accept=".zip,application/zip" class="visually-hidden">
+      <p class="muted small">Or copy the zip into the app's data folder on the server and restart the app.</p>`
+    : '<p class="muted">Updating from the app is turned off on this server. Copy the zip into the data folder and restart the app instead.</p>'}`;
+  }
+  async function uploadUpdate(file) {
+    if (!file) return;
+    if (!/\.zip$/i.test(file.name)) { toast('Choose the notes-server.zip file'); return; }
+    toast('Uploading update…');
+    try {
+      const res = await fetch('/api/admin/update', { method: 'POST', headers: { authorization: 'Bearer ' + S.token, 'content-type': 'application/zip' }, body: file });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
+    } catch (e) { toast("Update wasn't installed: " + e.message); return; }
+    $('server-info').innerHTML = '<p><strong>Updating…</strong> The server is restarting. This page reloads when it\'s back.</p>';
+    const started = Date.now();
+    await new Promise((r) => setTimeout(r, 3000));
+    while (Date.now() - started < 120000) {
+      try {
+        const r = await fetch('/api/health', { cache: 'no-store' });
+        if (r.ok) { location.reload(); return; }
+      } catch { /* still restarting */ }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    $('server-info').innerHTML = '<p>The server hasn\'t come back after 2 minutes. Check the app in TrueNAS (Apps > notes-server).</p>';
+  }
+  $('settings-body').addEventListener('change', (e) => {
+    if (e.target.id === 'update-file') uploadUpdate(e.target.files[0]);
+  });
 
   // ---------------------------------------------------------------- push notifications
   const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);

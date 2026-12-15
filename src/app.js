@@ -11,7 +11,8 @@ const { open } = require('./db');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
-const TOKEN_LIFETIME = process.env.TOKEN_LIFETIME || '180d'; // long, so phones stay signed in offline
+const TOKEN_LIFETIME = process.env.TOKEN_LIFETIME || '180d'; // "Keep me signed in": long, so phones stay signed in offline, and renewed while used
+const SHORT_TOKEN_LIFETIME = process.env.SHORT_TOKEN_LIFETIME || '12h'; // when "Keep me signed in" is off
 const MAX_NOTE_LENGTH = 20000;
 const MAX_SYNC_BATCH = 500;
 
@@ -32,6 +33,8 @@ function createApp({
   jwtSecret = process.env.JWT_SECRET,
   allowRegistration = process.env.ALLOW_REGISTRATION === 'true',
   pushSend = null, // tests pass a fake; normally web-push sends through Apple / Google push services
+  updateDir = dataDir === ':memory:' ? null : dataDir, // where uploaded update zips are saved
+  onUpdateSaved = () => {}, // the server restarts itself here so the launcher unpacks the update
 } = {}) {
   const store = open(dataDir);
   const { db, nextVersion, currentVersion, getMeta, setMeta } = store;
@@ -45,7 +48,7 @@ function createApp({
 
   // ---------- serializers (DB snake_case -> API camelCase) ----------
   const userOut = (u) => ({ id: u.id, username: u.username, displayName: u.display_name, isAdmin: !!u.is_admin, createdAt: u.created_at });
-  const listTypeOut = (r) => ({ id: r.id, name: r.name, parentId: r.parent_id, joint: r.owner_id == null, ownerId: r.owner_id, sortOrder: r.sort_order, version: r.version, updatedAt: r.updated_at, deleted: !!r.deleted });
+  const listTypeOut = (r) => ({ id: r.id, name: r.name, parentId: r.parent_id, joint: r.owner_id == null, ownerId: r.owner_id, sortOrder: r.sort_order, version: r.version, updatedAt: r.updated_at, deleted: !!r.deleted, deletedAt: r.deleted_at || null });
   const priorityOut = (r) => ({ id: r.id, name: r.name, rank: r.rank, color: r.color, version: r.version, updatedAt: r.updated_at, deleted: !!r.deleted });
   const noteOut = (r) => ({
     id: r.id, userId: r.user_id, author: r.author ?? undefined, text: r.text, listTypeId: r.list_type_id, priorityId: r.priority_id,
@@ -68,7 +71,12 @@ function createApp({
     listTypeById: db.prepare('SELECT * FROM list_types WHERE id = ?'),
     insertListType: db.prepare('INSERT INTO list_types(id, name, parent_id, owner_id, sort_order, version, updated_at) VALUES(?,?,?,?,?,?,?)'),
     updateListType: db.prepare('UPDATE list_types SET name = ?, parent_id = ?, sort_order = ?, version = ?, updated_at = ? WHERE id = ?'),
-    deleteListType: db.prepare('UPDATE list_types SET deleted = 1, version = ?, updated_at = ? WHERE id = ?'),
+    deleteListType: db.prepare('UPDATE list_types SET deleted = 1, deleted_at = ?, version = ?, updated_at = ? WHERE id = ?'),
+    restoreListType: db.prepare('UPDATE list_types SET deleted = 0, deleted_at = NULL, version = ?, updated_at = ? WHERE id = ?'),
+    allChildren: db.prepare('SELECT * FROM list_types WHERE parent_id = ?'),
+    deletedListTypes: db.prepare(`SELECT lt.*, (SELECT COUNT(*) FROM notes n WHERE n.list_type_id = lt.id AND n.deleted = 0) AS note_count
+                                  FROM list_types lt WHERE lt.deleted = 1 AND lt.deleted_at >= ? AND (lt.owner_id IS NULL OR lt.owner_id = ?)
+                                  ORDER BY lt.deleted_at DESC, lt.name`),
     listTypeChildren: db.prepare('SELECT id FROM list_types WHERE parent_id = ? AND deleted = 0'),
     listTypesSince: db.prepare('SELECT * FROM list_types WHERE version > ? AND (owner_id IS NULL OR owner_id = ?) ORDER BY version'),
 
@@ -120,7 +128,9 @@ function createApp({
     return q.userById.get(id);
   }
 
-  const issueToken = (user) => jwt.sign({ sub: user.id }, jwtSecret, { expiresIn: TOKEN_LIFETIME });
+  const issueToken = (user, remember = true) =>
+    jwt.sign({ sub: user.id, rem: remember ? 1 : 0 }, jwtSecret, { expiresIn: remember ? TOKEN_LIFETIME : SHORT_TOKEN_LIFETIME });
+  const wantsRemember = (body) => !(body && body.remember === false);
 
   // ---------- validation of list type / priority references ----------
   // A note may go in any joint list, or in a personal list belonging to the note's author.
@@ -209,6 +219,7 @@ function createApp({
       const user = q.userById.get(payload.sub);
       if (!user) return next(new HttpError(401, 'Account no longer exists'));
       req.user = user;
+      req.remember = payload.rem !== 0; // tokens from before this option count as "keep me signed in"
       next();
     } catch {
       next(new HttpError(401, 'Sign-in expired, please sign in again'));
@@ -228,7 +239,7 @@ function createApp({
     const first = q.userCount.get().n === 0;
     if (!first && !allowRegistration) throw new HttpError(403, 'Registration is closed. Ask the admin to create your account.');
     const user = createUser({ ...req.body, isAdmin: first }); // the first account becomes the admin
-    return { token: issueToken(user), user: userOut(user) };
+    return { token: issueToken(user, wantsRemember(req.body)), user: userOut(user) };
   }));
 
   app.post('/api/auth/login', route((req) => {
@@ -237,11 +248,18 @@ function createApp({
     if (!user || typeof password !== 'string' || !bcrypt.compareSync(password, user.password_hash)) {
       throw new HttpError(401, 'Wrong username or password');
     }
-    return { token: issueToken(user), user: userOut(user) };
+    return { token: issueToken(user, wantsRemember(req.body)), user: userOut(user) };
   }));
 
   // ---------- everything below needs a token ----------
   app.use('/api', auth);
+
+  // Phones that chose "Keep me signed in" swap their token for a fresh one now and then, so they
+  // stay signed in for as long as they're used. A short sign-in is never extended.
+  app.post('/api/auth/refresh', route((req) => {
+    if (!req.remember) throw new HttpError(400, 'This sign-in is not kept');
+    return { token: issueToken(req.user, true) };
+  }));
 
   app.get('/api/me', route((req) => userOut(req.user)));
 
@@ -299,12 +317,45 @@ function createApp({
     return listTypeOut(q.listTypeById.get(cur.id));
   }));
 
+  // Deleting a list moves it, its sub-sections and their notes to Recently deleted for 30 days.
+  const BIN_DAYS = 30;
   app.delete('/api/list-types/:id', route((req) => {
     const cur = q.listTypeById.get(req.params.id);
     if (!canSeeListType(cur, req.user)) throw new HttpError(404, 'List type not found');
-    if (q.listTypeChildren.all(cur.id).length) throw new HttpError(409, 'Delete or move its sub-sections first');
-    q.deleteListType.run(nextVersion(), new Date().toISOString(), cur.id);
-    return { ok: true };
+    const now = new Date().toISOString();
+    db.transaction(() => {
+      for (const id of descendants(cur.id)) q.deleteListType.run(now, nextVersion(), now, id);
+    })();
+    return { ok: true, deletedAt: now };
+  }));
+
+  app.get('/api/list-types/deleted', route((req) => {
+    const since = new Date(Date.now() - BIN_DAYS * 86400000).toISOString();
+    return q.deletedListTypes.all(since, req.user.id).map((r) => ({
+      ...listTypeOut(r), noteCount: r.note_count,
+      purgeAt: new Date(Date.parse(r.deleted_at) + BIN_DAYS * 86400000).toISOString(),
+    }));
+  }));
+
+  // Restore a list from Recently deleted, with the sub-sections deleted along with it.
+  // If its parent list was deleted too, that comes back as well.
+  app.post('/api/list-types/:id/restore', route((req) => {
+    const cur = q.listTypeById.get(req.params.id);
+    if (!cur || !cur.deleted || (cur.owner_id != null && cur.owner_id !== req.user.id)) throw new HttpError(404, 'Not in Recently deleted');
+    const now = new Date().toISOString();
+    const restored = [];
+    db.transaction(() => {
+      const restore = (row) => { q.restoreListType.run(nextVersion(), now, row.id); restored.push(row.id); };
+      for (let p = cur.parent_id && q.listTypeById.get(cur.parent_id), i = 0; p && i < 50; p = p.parent_id && q.listTypeById.get(p.parent_id), i++) {
+        if (p.deleted) restore(p);
+      }
+      const walk = (row) => {
+        restore(row);
+        for (const c of q.allChildren.all(row.id)) if (c.deleted && c.deleted_at === cur.deleted_at) walk(c);
+      };
+      walk(cur);
+    })();
+    return { ok: true, restored };
   }));
 
   // ---------- priorities ----------
@@ -340,7 +391,7 @@ function createApp({
   // ---------- notes (online use; the phone normally uses /api/sync) ----------
   // Search and filter: ?q=milk&listTypeId=..&includeSubsections=true&priorityId=a,b&done=false&owner=me|joint|personal
   app.get('/api/notes', route((req) => {
-    const where = ['n.deleted = 0', VISIBLE];
+    const where = ['n.deleted = 0', VISIBLE, '(lt.id IS NULL OR lt.deleted = 0)'];
     const params = { me: req.user.id };
     const { q: text, listTypeId, priorityId, done, owner } = req.query;
     if (text) {
@@ -421,7 +472,7 @@ function createApp({
       JOIN users u ON u.id = n.user_id
       LEFT JOIN list_types lt ON lt.id = n.list_type_id
       LEFT JOIN priorities p ON p.id = n.priority_id
-      WHERE n.deleted = 0 AND ${VISIBLE}
+      WHERE n.deleted = 0 AND ${VISIBLE} AND (lt.id IS NULL OR lt.deleted = 0)
       ORDER BY n.done, COALESCE(p.rank, 999), n.updated_at DESC`).all({ me: req.user.id });
     const nodes = new Map(types.map((t) => [t.id, { ...listTypeOut(t), notes: [], children: [] }]));
     const roots = [];
@@ -533,7 +584,7 @@ function createApp({
     due: db.prepare(`SELECT n.*, lt.name AS list_name, lt.owner_id AS list_owner FROM notes n
                      LEFT JOIN list_types lt ON lt.id = n.list_type_id
                      WHERE n.due_at IS NOT NULL AND n.reminded_at IS NULL AND n.deleted = 0 AND n.done = 0
-                       AND n.due_at <= @now AND n.due_at > @oldest`),
+                       AND (lt.id IS NULL OR lt.deleted = 0) AND n.due_at <= @now AND n.due_at > @oldest`),
     markReminded: db.prepare('UPDATE notes SET reminded_at = ? WHERE id = ?'),
   };
 
@@ -594,6 +645,42 @@ function createApp({
       res.json(r);
     } catch (e) { next(e); }
   });
+
+  // ---------- server version and updates (admin) ----------
+  let build = {};
+  try { build = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'build.json'), 'utf8')); } catch { /* local run */ }
+  const pkg = require('../package.json');
+  const updatesAllowed = process.env.ALLOW_CODE_UPDATES !== 'false' && !!updateDir;
+
+  app.get('/api/admin/server', adminOnly, route(() => {
+    let backups = [];
+    try { backups = fs.readdirSync(path.join(updateDir, 'backups')).filter((f) => f.endsWith('.db')).sort().reverse(); } catch { /* none yet */ }
+    return {
+      version: pkg.version, builtAt: build.builtAt || null, commit: build.commit || null,
+      runningFrom: process.env.NOTES_APP_DIR && process.env.NOTES_APP_DIR.startsWith(updateDir || '\0') ? 'zip' : 'image',
+      updatesAllowed, backups: backups.slice(0, 10),
+    };
+  }));
+
+  // Upload a notes-server zip (from GitHub Releases). It's saved in the data folder and the server
+  // restarts; on start the launcher backs up the database and switches to the new version.
+  app.post('/api/admin/update', adminOnly,
+    express.raw({ type: () => true, limit: '40mb' }),
+    route((req) => {
+      if (!updatesAllowed) throw new HttpError(403, 'Updates from the app are turned off on this server (ALLOW_CODE_UPDATES=false).');
+      if (!Buffer.isBuffer(req.body) || !req.body.length) throw new HttpError(400, 'No file received');
+      const { readUpdateZip } = require('./launcher');
+      try { readUpdateZip(req.body); } catch (e) { throw new HttpError(400, e.message); }
+      const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+      const file = path.join(updateDir, `notes-server-${stamp}.zip`);
+      fs.writeFileSync(file, req.body);
+      // Only the newest zip is used; tidy away older ones.
+      for (const f of fs.readdirSync(updateDir)) {
+        if (/^notes-server.*\.zip$/i.test(f) && path.join(updateDir, f) !== file) fs.rmSync(path.join(updateDir, f), { force: true });
+      }
+      setTimeout(onUpdateSaved, 300);
+      return { ok: true, restarting: true };
+    }));
 
   // ---------- errors ----------
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found')));
