@@ -112,7 +112,8 @@ image, so pulling a newer image also still works. An update that adds a new npm 
 | `DATA_DIR` | `/data` | Where `notes.db` is stored |
 | `ALLOW_REGISTRATION` | `false` | `true` lets anyone who can reach the server create an account |
 | `JWT_SECRET` | generated | Secret for sign-in tokens. Generated once and stored in the database if empty |
-| `TOKEN_LIFETIME` | `180d` | How long a phone stays signed in |
+| `TOKEN_LIFETIME` | `180d` | With **Keep me signed in** (on by default): how long a sign-in lasts if the phone isn't used. The app renews it daily while in use |
+| `SHORT_TOKEN_LIFETIME` | `12h` | Without **Keep me signed in**: the sign-in also ends when the app is closed |
 | `VAPID_SUBJECT` | repo URL | Contact URL or `mailto:` sent to push services with reminders |
 | `TZ` | UTC | Time zone used in reminder text (the HexOS YAML sets `Europe/London`) |
 | `ALLOW_CODE_UPDATES` | `true` | `false` turns off uploading update zips from Settings (copying a zip into the data folder still works) |
@@ -132,7 +133,8 @@ All endpoints except health, auth status, register and login need `Authorization
 | GET | `/api/health` | Health check |
 | GET | `/api/auth/status` | `{ needsSetup, registrationOpen }` for the first-run screen |
 | POST | `/api/auth/register` | `{ username, password, displayName }` → `{ token, user }` |
-| POST | `/api/auth/login` | `{ username, password }` → `{ token, user }` |
+| POST | `/api/auth/login` | `{ username, password, remember? }` → `{ token, user }` (`remember: false` = 12-hour sign-in) |
+| POST | `/api/auth/refresh` | Swap a kept sign-in's token for a fresh one |
 | GET | `/api/me` | Current user |
 | PUT | `/api/me/password` | `{ currentPassword, newPassword }` |
 | GET/POST | `/api/users` | Admin: list / create users |

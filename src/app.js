@@ -11,7 +11,8 @@ const { open } = require('./db');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
-const TOKEN_LIFETIME = process.env.TOKEN_LIFETIME || '180d'; // long, so phones stay signed in offline
+const TOKEN_LIFETIME = process.env.TOKEN_LIFETIME || '180d'; // "Keep me signed in": long, so phones stay signed in offline, and renewed while used
+const SHORT_TOKEN_LIFETIME = process.env.SHORT_TOKEN_LIFETIME || '12h'; // when "Keep me signed in" is off
 const MAX_NOTE_LENGTH = 20000;
 const MAX_SYNC_BATCH = 500;
 
@@ -127,7 +128,9 @@ function createApp({
     return q.userById.get(id);
   }
 
-  const issueToken = (user) => jwt.sign({ sub: user.id }, jwtSecret, { expiresIn: TOKEN_LIFETIME });
+  const issueToken = (user, remember = true) =>
+    jwt.sign({ sub: user.id, rem: remember ? 1 : 0 }, jwtSecret, { expiresIn: remember ? TOKEN_LIFETIME : SHORT_TOKEN_LIFETIME });
+  const wantsRemember = (body) => !(body && body.remember === false);
 
   // ---------- validation of list type / priority references ----------
   // A note may go in any joint list, or in a personal list belonging to the note's author.
@@ -216,6 +219,7 @@ function createApp({
       const user = q.userById.get(payload.sub);
       if (!user) return next(new HttpError(401, 'Account no longer exists'));
       req.user = user;
+      req.remember = payload.rem !== 0; // tokens from before this option count as "keep me signed in"
       next();
     } catch {
       next(new HttpError(401, 'Sign-in expired, please sign in again'));
@@ -235,7 +239,7 @@ function createApp({
     const first = q.userCount.get().n === 0;
     if (!first && !allowRegistration) throw new HttpError(403, 'Registration is closed. Ask the admin to create your account.');
     const user = createUser({ ...req.body, isAdmin: first }); // the first account becomes the admin
-    return { token: issueToken(user), user: userOut(user) };
+    return { token: issueToken(user, wantsRemember(req.body)), user: userOut(user) };
   }));
 
   app.post('/api/auth/login', route((req) => {
@@ -244,11 +248,18 @@ function createApp({
     if (!user || typeof password !== 'string' || !bcrypt.compareSync(password, user.password_hash)) {
       throw new HttpError(401, 'Wrong username or password');
     }
-    return { token: issueToken(user), user: userOut(user) };
+    return { token: issueToken(user, wantsRemember(req.body)), user: userOut(user) };
   }));
 
   // ---------- everything below needs a token ----------
   app.use('/api', auth);
+
+  // Phones that chose "Keep me signed in" swap their token for a fresh one now and then, so they
+  // stay signed in for as long as they're used. A short sign-in is never extended.
+  app.post('/api/auth/refresh', route((req) => {
+    if (!req.remember) throw new HttpError(400, 'This sign-in is not kept');
+    return { token: issueToken(req.user, true) };
+  }));
 
   app.get('/api/me', route((req) => userOut(req.user)));
 

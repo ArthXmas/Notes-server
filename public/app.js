@@ -7,8 +7,11 @@
 (() => {
   // ---------------------------------------------------------------- storage
   const KEY = 'notes-app-v1';
+  const TOKEN_KEY = KEY + '-session-token';
   const blank = () => ({
     token: null, user: null, cursor: 0,
+    remember: true,       // "Keep me signed in": false keeps the token only until the app is closed
+    tokenAt: null,        // when the token was issued, to renew it now and then
     notes: {},            // id -> note (server shape) + local flags: dirty, error
     listTypes: {},        // id -> list type
     priorities: {},       // id -> priority
@@ -17,10 +20,22 @@
   });
   let S = load();
   function load() {
-    try { return Object.assign(blank(), JSON.parse(localStorage.getItem(KEY)) || {}); } catch { return blank(); }
+    let s;
+    try { s = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY)) || {}); } catch { s = blank(); }
+    if (!s.remember) { try { s.token = sessionStorage.getItem(TOKEN_KEY); } catch { s.token = null; } }
+    return s;
   }
   function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { console.warn('Could not save', e); }
+    try {
+      // Without "Keep me signed in" the token lives in sessionStorage, which is cleared when the app is closed.
+      if (S.remember) {
+        sessionStorage.removeItem(TOKEN_KEY);
+        localStorage.setItem(KEY, JSON.stringify(S));
+      } else {
+        if (S.token) sessionStorage.setItem(TOKEN_KEY, S.token); else sessionStorage.removeItem(TOKEN_KEY);
+        localStorage.setItem(KEY, JSON.stringify({ ...S, token: null }));
+      }
+    } catch (e) { console.warn('Could not save', e); }
   }
 
   // ---------------------------------------------------------------- helpers
@@ -227,6 +242,7 @@
         for (const [id, p] of Object.entries(S.priorities)) if (p.deleted) delete S.priorities[id];
         S.cursor = d.cursor;
         S.lastSync = nowIso();
+        renewToken();
         save();
         syncState = { status: 'idle' };
       } catch (e) {
@@ -288,7 +304,8 @@
   }
   $('auth-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const body = { username: $('auth-user').value.trim(), password: $('auth-pass').value };
+    const remember = $('auth-remember').checked;
+    const body = { username: $('auth-user').value.trim(), password: $('auth-pass').value, remember };
     if (authMode === 'setup') body.displayName = $('auth-display').value.trim() || body.username;
     $('auth-submit').disabled = true;
     try {
@@ -296,6 +313,7 @@
       const keepLast = S.user && S.user.id === r.user.id;
       if (!keepLast) S = blank();
       S.token = r.token; S.user = r.user;
+      S.remember = remember; S.tokenAt = nowIso();
       save();
       $('auth-pass').value = '';
       location.hash = '#home';
@@ -306,6 +324,17 @@
       $('auth-error').hidden = false;
     } finally { $('auth-submit').disabled = false; }
   });
+  // Keep me signed in: swap the token for a fresh one about once a day while the app is in use.
+  let renewing = false;
+  async function renewToken() {
+    if (!S.remember || !S.token || renewing) return;
+    if (S.tokenAt && Date.now() - Date.parse(S.tokenAt) < 86400000) return;
+    renewing = true;
+    try {
+      const r = await api('POST', '/api/auth/refresh');
+      if (r && r.token) { S.token = r.token; S.tokenAt = nowIso(); save(); }
+    } catch { /* try again after the next sync */ } finally { renewing = false; }
+  }
   function signOut(msg) {
     const pending = pendingCount();
     if (msg === undefined && pending && !confirm(`${pending} note(s) haven't reached the server yet and will be lost. Sign out anyway?`)) return;
