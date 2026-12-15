@@ -1,14 +1,52 @@
-# Paste this into HexOS / TrueNAS: Apps > Discover Apps > ⋮ > Install via YAML.
-# Replace the data path before installing.
+# Paste this into HexOS / TrueNAS: Apps > Discover Apps > ⋮ (next to Custom App) > Install via YAML.
+# Same pattern as FilmRadar: a Tailscale sidecar gives the app its own tailnet machine ("notes")
+# with an https://notes.<tailnet>.ts.net address. Replace the auth key and the data path before installing.
+# The data path should be a dataset created with the "Apps" dataset preset (writable by the apps user, 568).
 services:
   notes-server:
     image: ghcr.io/arthxmas/notes-server:latest
-    container_name: notes-server
-    restart: unless-stopped
-    ports:
-      - "8080:8080"
+    user: "568:568"
+    depends_on:
+      - tailscale
     environment:
       ALLOW_REGISTRATION: "false"
+      TZ: Europe/London
+    network_mode: service:tailscale
+    restart: unless-stopped
     volumes:
-      # A folder on your storage pool. It must be writable by user ID 1000.
-      - /mnt/YOUR-POOL/apps/notes-server:/data
+      - source: /mnt/YOUR-POOL/apps/notes-server
+        target: /data
+        type: bind
+  tailscale:
+    image: tailscale/tailscale:stable
+    environment:
+      TS_AUTHKEY: tskey-PASTE-YOUR-KEY-HERE
+      TS_AUTH_ONCE: "true"
+      TS_HOSTNAME: notes
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+    configs:
+      - source: serve
+        target: /config/serve.json
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+configs:
+  serve:
+    content: |
+      {
+        "TCP": {
+          "443": { "HTTPS": true },
+          "8080": { "TCPForward": "127.0.0.1:8080" }
+        },
+        "Web": {
+          "$${TS_CERT_DOMAIN}:443": {
+            "Handlers": { "/": { "Proxy": "http://127.0.0.1:8080" } }
+          }
+        }
+      }
+volumes:
+  tailscale-state: {}

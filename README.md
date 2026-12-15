@@ -6,6 +6,20 @@ sync endpoint so phones can capture notes offline and catch up later.
 
 The phones talk to this server directly over Tailscale. No cloud service or AI is involved at runtime.
 
+## The phone app
+
+The server also serves the phone app itself (in `public/`), the same way FilmRadar works: open the
+server's `https://notes.<your-tailnet>.ts.net` address on the phone and add it to the home screen.
+
+- **iPhone:** open the address in Safari, tap Share, then **Add to Home Screen**.
+- **Android:** open it in Chrome, tap ⋮, then **Add to Home screen** / **Install app**.
+
+It needs the `https://` address (not `http://notes:8080`) so it can work offline. The home screen is just
+the text box and the List and Priority dropdowns. Notes are saved on the phone first and synced through
+`/api/sync`, so capturing works with no connection. The Lists page (sections, sub-sections, search,
+priority/shared/personal/done filters) also works offline from the phone's copy. Settings has lists,
+priorities, people (admin) and password. A new server image updates the app on phones automatically.
+
 ## How sharing works
 
 - Everyone has their own login. The **first account created becomes the admin**. After that,
@@ -25,13 +39,14 @@ HexOS runs on TrueNAS, so it can run this as a custom Docker app. There are two 
 1. On GitHub, open the repo's **Actions** tab and check that "Build server image" has run successfully.
    It publishes the image to `ghcr.io/arthxmas/notes-server`.
 2. On GitHub, open your profile > **Packages** > `notes-server` > **Package settings**, and either
-   make the package public (it contains only the server code, no data or passwords) or keep it
-   private and add registry credentials on TrueNAS (a GitHub token with `read:packages`).
+   make the package public (it contains only the server code, no data or passwords). Registry
+   credentials added in TrueNAS didn't work for Install via YAML apps in testing, so public is the supported route.
 3. On the server, create a folder for the database, for example a dataset `apps/notes-server` on your pool,
-   and give user ID 1000 write access to it (`chown 1000:1000 /mnt/<pool>/apps/notes-server`).
-4. Open the TrueNAS web UI (HexOS links to it under advanced settings), then go to
-   **Apps > Discover Apps > ⋮ > Install via YAML**.
-5. Paste the contents of `docker-compose.hexos.yml`, replacing the
+   using **Datasets > Add Dataset** with **Dataset Preset: Apps**. That lets TrueNAS's `apps` user (568)
+   write to it, and the YAML runs the server as that user.
+4. Open the TrueNAS web UI, then go to
+   **Apps > Discover Apps > ⋮ (next to Custom App) > Install via YAML**.
+5. Paste the contents of `docker-compose.hexos.yml`, replacing the Tailscale auth key and the
    `/mnt/YOUR-POOL/...` path, name the app `notes-server`, and save.
 
 ### Option B: Build on the server from a shell
@@ -46,17 +61,18 @@ The database is kept in `./data` next to the compose file.
 
 ### Check it works
 
-From any device on your tailnet, open `http://<server-tailscale-name>:8080/api/health`.
+From any device on your tailnet, open `https://notes.<your-tailnet>.ts.net/api/health`.
 You should see `{"ok":true,...}`.
 
 ## Tailscale
 
-1. Make sure the HexOS server itself is on your tailnet (the TrueNAS app catalog has a Tailscale app).
-2. Note its MagicDNS name (e.g. `hexos`) or `100.x.y.z` address in the Tailscale admin console.
-3. In the phone app, set the server address to `http://<that-name>:8080`.
+The HexOS YAML runs a Tailscale sidecar next to the server (the same pattern as FilmRadar), so the
+server itself doesn't need to be on Tailscale.
 
-Traffic over Tailscale is already encrypted end to end. iPhones prefer HTTPS for apps, so step 4 of the
-plan will likely add `tailscale serve` to give the server an `https://….ts.net` address.
+1. Generate an auth key at https://login.tailscale.com/admin/settings/keys and paste it into `TS_AUTHKEY`.
+2. After install, a machine called `notes` appears. Disable its key expiry in the admin console.
+3. Phones use `https://notes.<your-tailnet>.ts.net` (Tailscale serve, with a real certificate).
+   `http://notes:8080` also works from computers on the tailnet.
 
 ## Settings
 

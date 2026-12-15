@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F6F5F2">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Notes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>Notes</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="stylesheet" href="/styles.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+
+<!-- Sign in / first-run setup -->
+<main id="screen-auth" class="screen auth" hidden>
+  <div class="auth-card">
+    <img src="/icons/icon-192.png" alt="" class="auth-logo" width="72" height="72">
+    <h1 id="auth-title">Sign in</h1>
+    <p id="auth-intro" class="muted">Use the username and password your admin gave you.</p>
+    <form id="auth-form" autocomplete="on">
+      <div class="field" id="field-display" hidden>
+        <label for="auth-display">Your name</label>
+        <input id="auth-display" name="displayName" autocomplete="name" placeholder="e.g. Arthur">
+      </div>
+      <div class="field">
+        <label for="auth-user">Username</label>
+        <input id="auth-user" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+      </div>
+      <div class="field">
+        <label for="auth-pass">Password</label>
+        <input id="auth-pass" name="password" type="password" autocomplete="current-password" required minlength="8">
+      </div>
+      <p id="auth-error" class="error" role="alert" hidden></p>
+      <button type="submit" class="btn-primary" id="auth-submit">Sign in</button>
+    </form>
+  </div>
+</main>
+
+<!-- Home: only the text box and the dropdowns -->
+<main id="screen-home" class="screen home" hidden>
+  <div class="home-top">
+    <div id="sync-status" class="sync" aria-live="polite">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+      <span id="sync-label">Connecting…</span>
+    </div>
+    <a href="#lists" class="btn-pill" id="go-lists">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+      Lists
+    </a>
+  </div>
+  <form id="capture" class="capture">
+    <label for="note-text" class="visually-hidden">Note</label>
+    <textarea id="note-text" placeholder="What do you need to remember?" maxlength="20000"></textarea>
+    <div class="selects">
+      <div class="field">
+        <label for="list-sel">List</label>
+        <div class="select-wrap"><select id="list-sel"></select></div>
+      </div>
+      <div class="field">
+        <label for="pri-sel">Priority</label>
+        <div class="select-wrap"><select id="pri-sel"></select></div>
+      </div>
+    </div>
+    <button type="submit" class="btn-primary btn-save" id="save-btn" disabled>Save note</button>
+  </form>
+</main>
+
+<!-- Lists page -->
+<main id="screen-lists" class="screen lists" hidden>
+  <header class="lists-head">
+    <div class="lists-titlebar">
+      <a href="#home" class="icon-btn" aria-label="Back to capture">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+      </a>
+      <h1>Lists</h1>
+      <span id="total-label" class="muted small"></span>
+      <a href="#settings" class="icon-btn" aria-label="Settings">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+      </a>
+    </div>
+    <div class="search-wrap">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <label for="search" class="visually-hidden">Search notes</label>
+      <input id="search" type="search" placeholder="Search all lists" autocomplete="off">
+    </div>
+    <div class="chips" id="chips"></div>
+  </header>
+  <div class="lists-body" id="lists-body"></div>
+</main>
+
+<!-- Settings -->
+<main id="screen-settings" class="screen settings" hidden>
+  <header class="lists-titlebar plain">
+    <a href="#lists" class="icon-btn" aria-label="Back to lists">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+    </a>
+    <h1>Settings</h1>
+  </header>
+  <div class="settings-body" id="settings-body"></div>
+</main>
+
+<!-- Edit a note -->
+<dialog id="edit-dialog" class="sheet">
+  <form id="edit-form" method="dialog">
+    <h2>Edit note</h2>
+    <label for="edit-text" class="visually-hidden">Note</label>
+    <textarea id="edit-text" rows="5" maxlength="20000"></textarea>
+    <div class="selects">
+      <div class="field">
+        <label for="edit-list">List</label>
+        <div class="select-wrap"><select id="edit-list"></select></div>
+      </div>
+      <div class="field">
+        <label for="edit-pri">Priority</label>
+        <div class="select-wrap"><select id="edit-pri"></select></div>
+      </div>
+    </div>
+    <p id="edit-meta" class="muted small"></p>
+    <div class="sheet-actions">
+      <button type="button" class="btn-danger" id="edit-delete">Delete</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn-secondary" id="edit-cancel">Cancel</button>
+      <button type="submit" class="btn-primary" id="edit-save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" hidden>
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7DD3C8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+  <span id="toast-text"></span>
+</div>
+
+<noscript><p style="padding:24px">Notes needs JavaScript turned on.</p></noscript>
+</body>
+</html>

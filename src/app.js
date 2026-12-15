@@ -4,7 +4,11 @@ const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const fs = require('fs');
+const path = require('path');
 const { open } = require('./db');
+
+const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
 const TOKEN_LIFETIME = process.env.TOKEN_LIFETIME || '180d'; // long, so phones stay signed in offline
 const MAX_NOTE_LENGTH = 20000;
@@ -146,6 +150,34 @@ function createApp({ dataDir = process.env.DATA_DIR || './data', jwtSecret = pro
   app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb' }));
 
+  // ---------- the phone app (installable web app) ----------
+  // The service worker carries a hash of the app files, so phones pick up a new version
+  // automatically after the server image is updated.
+  const appFiles = [];
+  (function walk(dir) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p); else appFiles.push(p);
+    }
+  })(PUBLIC_DIR);
+  const appHash = crypto.createHash('sha256');
+  for (const f of appFiles.sort()) appHash.update(f).update(fs.readFileSync(f));
+  const appVersion = appHash.digest('hex').slice(0, 12);
+  const swSource = fs.readFileSync(path.join(PUBLIC_DIR, 'sw.js'), 'utf8').replace("'__VERSION__'", JSON.stringify(appVersion));
+
+  app.get('/sw.js', (_req, res) => {
+    res.set({ 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'service-worker-allowed': '/' });
+    res.send(swSource);
+  });
+  app.use(express.static(PUBLIC_DIR, {
+    index: 'index.html',
+    setHeaders(res, file) {
+      // Always check for a newer copy; the service worker does the offline caching.
+      res.set('cache-control', 'no-cache');
+      if (file.endsWith('.webmanifest')) res.set('content-type', 'application/manifest+json');
+    },
+  }));
+
   const route = (fn) => (req, res, next) => {
     try {
       const out = fn(req, res);
@@ -172,7 +204,7 @@ function createApp({ dataDir = process.env.DATA_DIR || './data', jwtSecret = pro
   const adminOnly = (req, _res, next) => (req.user.is_admin ? next() : next(new HttpError(403, 'Admins only')));
 
   // ---------- public ----------
-  app.get('/api/health', route(() => ({ ok: true, version: currentVersion() })));
+  app.get('/api/health', route(() => ({ ok: true, version: currentVersion(), app: appVersion })));
 
   app.get('/api/auth/status', route(() => {
     const needsSetup = q.userCount.get().n === 0;
