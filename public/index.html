@@ -49,10 +49,15 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
       <span id="sync-label">Connecting…</span>
     </div>
-    <a href="#lists" class="btn-pill" id="go-lists">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
-      Lists
-    </a>
+    <div class="home-actions">
+      <a href="#lists" class="btn-pill" id="go-lists">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+        Lists
+      </a>
+      <a href="#settings" class="btn-round" id="home-settings" aria-label="Settings">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+      </a>
+    </div>
   </div>
   <form id="capture" class="capture">
     <label for="note-text" class="visually-hidden">Note</label>
@@ -65,6 +70,14 @@
       <div class="field">
         <label for="pri-sel">Priority</label>
         <div class="select-wrap"><select id="pri-sel"></select></div>
+      </div>
+      <div class="field span2">
+        <label for="due-sel">Due</label>
+        <div class="select-wrap"><select id="due-sel"></select></div>
+      </div>
+      <div class="field span2" id="due-pick-field" hidden>
+        <label for="due-pick">Due date and time</label>
+        <input id="due-pick" type="datetime-local">
       </div>
     </div>
     <button type="submit" class="btn-primary btn-save" id="save-btn" disabled>Save note</button>
@@ -97,7 +110,7 @@
 <!-- Settings -->
 <main id="screen-settings" class="screen settings" hidden>
   <header class="lists-titlebar plain">
-    <a href="#lists" class="icon-btn" aria-label="Back to lists">
+    <a href="#home" class="icon-btn" id="settings-back" aria-label="Back">
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
     </a>
     <h1>Settings</h1>
@@ -120,6 +133,10 @@
         <label for="edit-pri">Priority</label>
         <div class="select-wrap"><select id="edit-pri"></select></div>
       </div>
+      <div class="field span2">
+        <label for="edit-due">Due (leave empty for none)</label>
+        <div class="due-edit"><input id="edit-due" type="datetime-local"><button type="button" class="btn-secondary" id="edit-due-clear">Clear</button></div>
+      </div>
     </div>
     <p id="edit-meta" class="muted small"></p>
     <div class="sheet-actions">
@@ -127,6 +144,38 @@
       <span class="spacer"></span>
       <button type="button" class="btn-secondary" id="edit-cancel">Cancel</button>
       <button type="submit" class="btn-primary" id="edit-save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- List options (the ⋯ button on a list) -->
+<dialog id="list-menu-dialog" class="sheet">
+  <div class="sheet-menu">
+    <h2 id="list-menu-title">List</h2>
+    <button type="button" class="menu-item" data-menu="sub">Add a sub-section</button>
+    <button type="button" class="menu-item" data-menu="rename">Rename</button>
+    <button type="button" class="menu-item danger" data-menu="delete">Delete list</button>
+    <button type="button" class="btn-secondary" data-menu="cancel">Cancel</button>
+  </div>
+</dialog>
+
+<!-- New list / sub-section / rename -->
+<dialog id="list-form-dialog" class="sheet">
+  <form id="list-form">
+    <h2 id="list-form-title">New list</h2>
+    <div class="field">
+      <label for="list-name">Name</label>
+      <input id="list-name" maxlength="80" placeholder="e.g. Groceries" autocomplete="off" required>
+    </div>
+    <div class="field" id="list-inside-field">
+      <label for="list-inside">Put it inside</label>
+      <div class="select-wrap"><select id="list-inside"></select></div>
+    </div>
+    <label class="checkline" id="list-personal-field"><input type="checkbox" id="list-personal"> Personal: only I can see it</label>
+    <div class="sheet-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn-secondary" id="list-form-cancel">Cancel</button>
+      <button type="submit" class="btn-primary" id="list-form-save">Add</button>
     </div>
   </form>
 </dialog>

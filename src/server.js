@@ -8,7 +8,13 @@ const server = app.listen(port, '0.0.0.0', () => {
   console.log(`Notes server listening on port ${port}`);
 });
 
+// Check for notes that have come due once a minute and send their reminders.
+const remind = () => app.locals.runReminders().catch((e) => console.error('Reminders failed:', e));
+const reminderTimer = setInterval(remind, 60 * 1000);
+setTimeout(remind, 5000);
+
 const shutdown = () => {
+  clearInterval(reminderTimer);
   server.close(() => {
     app.locals.store.db.close();
     process.exit(0);

@@ -69,6 +69,48 @@
     return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
   }
 
+  // ---- due dates
+  const pad = (n) => String(n).padStart(2, '0');
+  const timeStr = (d) => `${d.getHours()}:${pad(d.getMinutes())}`;
+  const toLocalInput = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const dayStart = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
+  const daysBetween = (a, b) => Math.round((dayStart(b) - dayStart(a)) / 86400000);
+  function at(daysAhead, hour) {
+    const d = new Date();
+    d.setDate(d.getDate() + daysAhead);
+    d.setHours(hour, 0, 0, 0);
+    return d;
+  }
+  // The choices in the Due dropdown, worked out fresh each time.
+  function dueChoices() {
+    const now = new Date();
+    let today = at(0, 18);
+    if (today <= now) { today = new Date(now.getTime() + 3600000); today.setSeconds(0, 0); }
+    const day = now.getDay();
+    const sat = (6 - day + 7) % 7 || 7;
+    const mon = (1 - day + 7) % 7 || 7;
+    const long = (d) => d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' });
+    const out = [
+      { id: '', label: 'No due date' },
+      { id: 'today', label: `Today, ${timeStr(today)}`, at: today },
+      { id: 'tomorrow', label: 'Tomorrow, 9:00', at: at(1, 9) },
+    ];
+    if (sat > 1) out.push({ id: 'sat', label: `${long(at(sat, 9))}, 9:00`, at: at(sat, 9) });
+    if (mon > 1) out.push({ id: 'mon', label: `${long(at(mon, 9))}, 9:00`, at: at(mon, 9) });
+    out.push({ id: 'pick', label: 'Pick a date and time…' });
+    return out;
+  }
+  // Short label for a note's due time, e.g. "Today 18:00", "Sat 9:00", "22 Dec".
+  function dueLabel(iso) {
+    const d = new Date(iso);
+    const days = daysBetween(new Date(), d);
+    if (days === 0) return 'Today ' + timeStr(d);
+    if (days === 1) return 'Tomorrow ' + timeStr(d);
+    if (days === -1) return 'Yesterday';
+    if (days > 1 && days < 7) return d.toLocaleDateString(undefined, { weekday: 'short' }) + ' ' + timeStr(d);
+    return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  }
+
   let toastTimer;
   function toast(msg) {
     $('toast-text').textContent = msg;
@@ -142,7 +184,7 @@
           const batch = dirty.slice(i, i + 200);
           const res = await api('POST', '/api/sync', {
             notes: batch.map((n) => ({
-              id: n.id, text: n.text, listTypeId: n.listTypeId, priorityId: n.priorityId, done: n.done, deleted: n.deleted,
+              id: n.id, text: n.text, listTypeId: n.listTypeId, priorityId: n.priorityId, done: n.done, deleted: n.deleted, dueAt: n.dueAt || null,
               createdAt: n.createdAt, updatedAt: n.updatedAt, baseVersion: n.version || 0,
             })),
           });
@@ -293,10 +335,28 @@
     const midDefault = po[Math.floor(po.length / 2)];
     fillSelect($('pri-sel'), po.length ? po : [{ id: '', label: 'None' }], $('pri-sel').value || S.lastPri || (midDefault && midDefault.id));
   }
+  function renderDueSelect() {
+    const keep = $('due-sel').value;
+    fillSelect($('due-sel'), dueChoices(), keep);
+    $('due-pick-field').hidden = $('due-sel').value !== 'pick';
+  }
   function renderHome() {
     renderSync();
     renderHomeSelects();
+    renderDueSelect();
     updateSaveBtn();
+  }
+  $('due-sel').addEventListener('change', () => {
+    const pick = $('due-sel').value === 'pick';
+    $('due-pick-field').hidden = !pick;
+    if (pick && !$('due-pick').value) $('due-pick').value = toLocalInput(at(1, 9));
+  });
+  function chosenDue() {
+    const v = $('due-sel').value;
+    if (!v) return null;
+    if (v === 'pick') return $('due-pick').value ? new Date($('due-pick').value).toISOString() : null;
+    const c = dueChoices().find((x) => x.id === v);
+    return c && c.at ? c.at.toISOString() : null;
   }
   function updateSaveBtn() { $('save-btn').disabled = !$('note-text').value.trim(); }
   $('note-text').addEventListener('input', updateSaveBtn);
@@ -309,22 +369,26 @@
     const t = nowIso();
     const listTypeId = $('list-sel').value || null;
     const priorityId = $('pri-sel').value || null;
+    const dueAt = chosenDue();
     S.lastList = listTypeId; S.lastPri = priorityId;
     const id = uuid();
     const synced = upsertLocal({
-      id, userId: S.user.id, author: S.user.displayName, text, listTypeId, priorityId,
+      id, userId: S.user.id, author: S.user.displayName, text, listTypeId, priorityId, dueAt,
       done: false, deleted: false, createdAt: t, updatedAt: t, version: 0,
     });
     $('note-text').value = '';
+    $('due-sel').value = '';
+    $('due-pick').value = '';
+    $('due-pick-field').hidden = true;
     updateSaveBtn();
-    toast('Saved to ' + listLabel(listTypeId));
+    toast('Saved to ' + listLabel(listTypeId) + (dueAt ? ' · due ' + dueLabel(dueAt) : ''));
     synced.then(() => {
       if (S.notes[id] && S.notes[id].dirty) toast('Saved on this phone. It will sync when the server can be reached.');
     });
   });
 
   // ---------------------------------------------------------------- lists page
-  const F = { q: '', owner: 'all', pri: new Set(), showDone: false, collapsed: new Set(JSON.parse(localStorage.getItem('notes-collapsed') || '[]')) };
+  const F = { q: '', owner: 'all', pri: new Set(), showDone: false, due: false, collapsed: new Set(JSON.parse(localStorage.getItem('notes-collapsed') || '[]')) };
   $('search').addEventListener('input', () => { F.q = $('search').value; renderLists(); });
 
   function renderChips() {
@@ -333,6 +397,7 @@
       .map(([id, lab]) => chip(`data-owner="${id}"`, F.owner === id, lab)).join('');
     h += '<span class="chip-sep" aria-hidden="true"></span>';
     h += prios().map((p) => chip(`data-pri="${esc(p.id)}"`, F.pri.has(p.id), `<span class="dot" style="background:${esc(priColors(p).dot)}"></span>${esc(p.name)}`)).join('');
+    h += chip('data-due="1"', F.due, 'Has due date');
     h += chip('data-done="1"', F.showDone, 'Show done');
     $('chips').innerHTML = h;
   }
@@ -342,6 +407,7 @@
     if (b.dataset.owner) F.owner = b.dataset.owner;
     if (b.dataset.pri) F.pri.has(b.dataset.pri) ? F.pri.delete(b.dataset.pri) : F.pri.add(b.dataset.pri);
     if (b.dataset.done) F.showDone = !F.showDone;
+    if (b.dataset.due) F.due = !F.due;
     renderLists();
   });
 
@@ -364,20 +430,26 @@
         <span class="note-text">${highlight(n.text, q)}</span>
         <span class="note-meta">${esc(n.author || '')}${n.author ? ' · ' : ''}${esc(ago(n.createdAt))}${status}</span>
       </button>
-      ${p ? `<span class="pri" style="background:${esc(c.bg)};color:${esc(c.fg)}">${esc(p.name)}</span>` : ''}
+      <span class="note-tags">
+        ${p ? `<span class="pri" style="background:${esc(c.bg)};color:${esc(c.fg)}">${esc(p.name)}</span>` : ''}
+        ${n.dueAt ? `<span class="due${!n.done && Date.parse(n.dueAt) < Date.now() ? ' overdue' : ''}">${esc(dueLabel(n.dueAt))}</span>` : ''}
+      </span>
     </div>`;
   }
   function renderLists() {
     renderChips();
     const q = F.q.trim().toLowerCase();
-    const filtering = !!q || F.pri.size > 0 || F.owner !== 'all';
+    const filtering = !!q || F.pri.size > 0 || F.owner !== 'all' || F.due;
     const rank = (n) => (S.priorities[n.priorityId] ? S.priorities[n.priorityId].rank : 999);
     const match = (n) => (!q || n.text.toLowerCase().includes(q))
       && (F.pri.size === 0 || F.pri.has(n.priorityId))
-      && (F.showDone || !n.done);
+      && (F.showDone || !n.done)
+      && (!F.due || !!n.dueAt);
     const all = visibleNotes();
     const notesIn = (id) => all.filter((n) => n.listTypeId === id && match(n))
-      .sort((a, b) => (a.done - b.done) || (rank(a) - rank(b)) || b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) => (a.done - b.done)
+        || (F.due ? (a.dueAt || '').localeCompare(b.dueAt || '') : 0)
+        || (rank(a) - rank(b)) || b.createdAt.localeCompare(a.createdAt));
 
     let total = 0;
     const blocks = [];
@@ -386,7 +458,7 @@
     const subBlocks = (parent, prefix) => childrenOf(parent.id).flatMap((c) => {
       const ns = notesIn(c.id);
       const label = prefix ? prefix + ' › ' + c.name : c.name;
-      const me = { label, ns };
+      const me = { id: c.id, name: c.name, label, ns };
       return [me, ...subBlocks(c, label)];
     });
     for (const l of roots()) {
@@ -402,18 +474,21 @@
         body += own.map((n) => noteRow(n, q)).join('');
         if (!own.length && !subs.length) body += '<p class="none">No notes yet</p>';
         for (const s of subs) {
-          body += `<div class="sub"><div class="sub-head"><span>${esc(s.label)}</span><span>${s.ns.length}</span></div>`;
+          body += `<div class="sub"><div class="sub-head"><span>${esc(s.label)}</span><span>${s.ns.length}</span>${moreBtn(s.id, s.name)}</div>`;
           body += s.ns.length ? s.ns.map((n) => noteRow(n, q)).join('') : '<p class="none">No notes yet</p>';
           body += '</div>';
         }
       }
       blocks.push(`<section class="section">
-        <button type="button" class="section-head" data-section="${esc(l.id)}" aria-expanded="${open}">
-          <span class="name">${esc(l.name)}</span>
-          <span class="tag ${l.joint ? 'shared' : 'personal'}">${l.joint ? 'Shared' : 'Personal'}</span>
-          <span class="count">${count}</span>
-          <svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-        </button>
+        <div class="section-headrow">
+          <button type="button" class="section-head" data-section="${esc(l.id)}" aria-expanded="${open}">
+            <span class="name">${esc(l.name)}</span>
+            <span class="tag ${l.joint ? 'shared' : 'personal'}">${l.joint ? 'Shared' : 'Personal'}</span>
+            <span class="count">${count}</span>
+            <svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          ${moreBtn(l.id, l.name)}
+        </div>
         ${open ? `<div class="section-body">${body}</div>` : ''}
       </section>`);
     }
@@ -421,16 +496,26 @@
     const unfiled = all.filter((n) => (!n.listTypeId || !S.listTypes[n.listTypeId]) && match(n));
     if (unfiled.length && F.owner !== 'shared') {
       total += unfiled.length;
-      blocks.push(`<section class="section"><div class="section-head" style="cursor:default"><span class="name">Unfiled</span><span class="tag personal">Personal</span><span class="count">${unfiled.length}</span></div>
+      blocks.push(`<section class="section"><div class="section-head" style="cursor:default"><span class="name">Unfiled</span><span class="count">${unfiled.length}</span></div>
         <div class="section-body">${unfiled.map((n) => noteRow(n, q)).join('')}</div></section>`);
     }
     if (!blocks.length) {
-      blocks.push(`<p class="empty-msg">${filtering ? 'No notes match your search or filters.' : (S.lastSync ? 'No lists yet.' : 'Loading your lists…')}</p>`);
+      blocks.push(`<p class="empty-msg">${filtering ? 'No notes match your search or filters.' : (S.lastSync ? 'No lists yet. Add one below.' : 'Loading your lists…')}</p>`);
     }
+    blocks.push(`<button type="button" class="btn-add-list" data-new-list="1">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      New list</button>`);
     $('lists-body').innerHTML = blocks.join('');
     $('total-label').textContent = total + (total === 1 ? ' note' : ' notes');
   }
+  function moreBtn(id, name) {
+    return `<button type="button" class="icon-btn more" data-manage="${esc(id)}" aria-label="Options for ${esc(name)}">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>`;
+  }
   $('lists-body').addEventListener('click', (e) => {
+    const manage = e.target.closest('[data-manage]');
+    if (manage) return openListMenu(manage.dataset.manage);
+    if (e.target.closest('[data-new-list]')) return openListForm({ mode: 'new' });
     const sec = e.target.closest('[data-section]');
     if (sec) {
       const id = sec.dataset.section;
@@ -448,6 +533,86 @@
     if (act.dataset.act === 'edit') openEdit(n);
   });
 
+  // ---------------------------------------------------------------- add / rename / delete lists
+  // These change the server straight away, so they need a connection.
+  async function serverAction(fn, okMsg) {
+    try { await fn(); await sync(); if (okMsg) toast(okMsg); return true; } catch (e) { toast(e.message); return false; }
+  }
+  let menuList = null;
+  function openListMenu(id) {
+    const l = S.listTypes[id];
+    if (!l) return;
+    menuList = id;
+    $('list-menu-title').textContent = listLabel(id);
+    $('list-menu-dialog').showModal();
+  }
+  $('list-menu-dialog').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const l = S.listTypes[menuList];
+    $('list-menu-dialog').close();
+    if (!l || b.dataset.menu === 'cancel') return;
+    if (b.dataset.menu === 'sub') openListForm({ mode: 'new', parentId: l.id });
+    if (b.dataset.menu === 'rename') openListForm({ mode: 'rename', id: l.id });
+    if (b.dataset.menu === 'delete') deleteList(l);
+  });
+  function deleteList(l) {
+    if (childrenOf(l.id).length) {
+      toast(`Delete the sub-sections inside "${l.name}" first.`);
+      return;
+    }
+    const n = visibleNotes().filter((x) => x.listTypeId === l.id).length;
+    const who = l.joint ? ' for everyone' : '';
+    if (!confirm(`Delete "${l.name}"${who}?${n ? ` Its ${n} note${n === 1 ? '' : 's'} will move to Unfiled.` : ''}`)) return;
+    serverAction(() => api('DELETE', '/api/list-types/' + l.id), `Deleted "${l.name}"`);
+  }
+
+  let listForm = null;
+  function openListForm(opts) {
+    listForm = opts;
+    const renaming = opts.mode === 'rename';
+    const l = renaming ? S.listTypes[opts.id] : null;
+    $('list-form-title').textContent = renaming ? 'Rename list' : (opts.parentId ? `New sub-section in ${listLabel(opts.parentId)}` : 'New list');
+    $('list-name').value = renaming ? l.name : '';
+    $('list-inside-field').hidden = renaming;
+    fillSelect($('list-inside'), [{ id: '', label: 'Nothing (a new list)' }, ...listOptions()], opts.parentId || '');
+    updatePersonalField();
+    $('list-personal').checked = false;
+    $('list-form-save').textContent = renaming ? 'Save' : 'Add';
+    $('list-form-dialog').showModal();
+    $('list-name').focus();
+  }
+  // Sub-sections take their parent's sharing, so only a new top-level list asks.
+  function updatePersonalField() {
+    $('list-personal-field').hidden = listForm.mode === 'rename' || !!$('list-inside').value;
+  }
+  $('list-inside').addEventListener('change', updatePersonalField);
+  $('list-form-cancel').addEventListener('click', () => $('list-form-dialog').close());
+  $('list-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = $('list-name').value.trim();
+    if (!name) return;
+    $('list-form-save').disabled = true;
+    let ok;
+    if (listForm.mode === 'rename') {
+      ok = await serverAction(() => api('PATCH', '/api/list-types/' + listForm.id, { name }), 'Renamed');
+    } else {
+      const parentId = $('list-inside').value || null;
+      const siblings = lists().filter((l) => (l.parentId || null) === parentId);
+      const sortOrder = siblings.reduce((m, l) => Math.max(m, l.sortOrder || 0), 0) + 1;
+      ok = await serverAction(() => api('POST', '/api/list-types', { name, parentId, sortOrder, personal: !parentId && $('list-personal').checked }),
+        `Added "${name}"`);
+      if (ok && parentId) { F.collapsed.delete(rootOf(parentId).id); }
+    }
+    $('list-form-save').disabled = false;
+    if (ok) { $('list-form-dialog').close(); renderLists(); }
+  });
+  function rootOf(id) {
+    let l = S.listTypes[id];
+    for (let i = 0; l && l.parentId && S.listTypes[l.parentId] && i < 20; i++) l = S.listTypes[l.parentId];
+    return l || { id };
+  }
+
   // ---------------------------------------------------------------- edit sheet
   let editing = null;
   function openEdit(n) {
@@ -455,15 +620,18 @@
     $('edit-text').value = n.text;
     fillSelect($('edit-list'), listOptions(), n.listTypeId);
     fillSelect($('edit-pri'), prios().map((p) => ({ id: p.id, label: p.name })), n.priorityId);
+    $('edit-due').value = n.dueAt ? toLocalInput(new Date(n.dueAt)) : '';
     $('edit-meta').textContent = `Added by ${n.author || 'you'} · ${ago(n.createdAt)}`;
     $('edit-dialog').showModal();
   }
   $('edit-cancel').addEventListener('click', () => $('edit-dialog').close());
+  $('edit-due-clear').addEventListener('click', () => { $('edit-due').value = ''; });
   $('edit-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const n = S.notes[editing];
     const text = $('edit-text').value.trim();
-    if (n && text) upsertLocal({ ...n, text, listTypeId: $('edit-list').value || null, priorityId: $('edit-pri').value || null, updatedAt: nowIso() });
+    const dueAt = $('edit-due').value ? new Date($('edit-due').value).toISOString() : null;
+    if (n && text) upsertLocal({ ...n, text, listTypeId: $('edit-list').value || null, priorityId: $('edit-pri').value || null, dueAt, updatedAt: nowIso() });
     $('edit-dialog').close();
   });
   $('edit-delete').addEventListener('click', () => {
@@ -485,15 +653,6 @@
     const u = S.user;
     if (!u) return;
     const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
-    const listRows = [];
-    const walk = (l, depth) => {
-      listRows.push(`<div class="row${depth ? ' child' : ''}"><span class="grow">${esc(l.name)} <span class="tag ${l.joint ? 'shared' : 'personal'}">${l.joint ? 'Shared' : 'Personal'}</span></span>
-        <button type="button" class="link" data-lt-rename="${esc(l.id)}">Rename</button>
-        <button type="button" class="link danger" data-lt-delete="${esc(l.id)}">Delete</button></div>`);
-      childrenOf(l.id).forEach((c) => walk(c, depth + 1));
-    };
-    roots().forEach((l) => walk(l, 0));
-    const parentOpts = [{ id: '', label: 'None (a new section)' }, ...listOptions()];
     const priRows = prios().map((p) => `<div class="row"><span class="dot" style="width:10px;height:10px;border-radius:5px;background:${esc(priColors(p).dot)}"></span>
       <span class="grow">${esc(p.name)}</span>
       <button type="button" class="link" data-pri-rename="${esc(p.id)}">Rename</button>
@@ -514,15 +673,14 @@
       </section>
 
       <section class="card">
-        <h2>Lists and sections</h2>
-        <p class="muted">Shared lists are seen by everyone. Personal lists are only seen by you.</p>
-        <div>${listRows.join('') || '<p class="muted">No lists yet.</p>'}</div>
-        <form id="lt-form" class="inline-form">
-          <div class="field"><label for="lt-name">New list or sub-section</label><input id="lt-name" placeholder="e.g. Groceries" required></div>
-          <div class="field"><label for="lt-parent">Inside</label><div class="select-wrap"><select id="lt-parent">${parentOpts.map((o) => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join('')}</select></div></div>
-          <label class="checkline"><input type="checkbox" id="lt-personal"> Personal (only me)</label>
-          <button type="submit" class="btn-secondary">Add list</button>
-        </form>
+        <h2>Reminders</h2>
+        <p class="muted">Get a notification on this phone when a note is due. Shared notes remind everyone; personal notes remind only you.</p>
+        <div id="push-area"><p class="muted">Checking…</p></div>
+      </section>
+
+      <section class="card">
+        <h2>Lists</h2>
+        <p class="muted">Add, rename and delete lists on the Lists page. Use <strong>New list</strong> at the bottom, or the <strong>⋯</strong> button on any list.</p>
       </section>
 
       <section class="card">
@@ -559,6 +717,76 @@
       </section>`}
     `;
     if (u.isAdmin && users === null) loadUsers();
+    renderPush();
+  }
+
+  // ---------------------------------------------------------------- push notifications
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  let vapidKey = null;
+  function b64ToBytes(b64) {
+    const s = atob((b64 + '='.repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(s, (c) => c.charCodeAt(0));
+  }
+  async function currentSub() {
+    const reg = await navigator.serviceWorker.ready;
+    return reg.pushManager.getSubscription();
+  }
+  async function renderPush() {
+    const el = $('push-area');
+    if (!el) return;
+    if (!pushSupported()) {
+      el.innerHTML = isIOS && !isStandalone()
+        ? '<p>On iPhone, reminders only work from the Home Screen app. Add Notes to your Home Screen (Share, then Add to Home Screen), open it from there, and come back here.</p>'
+        : '<p>This browser can\'t show notifications. On iPhone use the Home Screen app; on Android use Chrome.</p>';
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      el.innerHTML = '<p>Notifications are blocked for Notes. Turn them on in the phone\'s Settings (Notifications, then Notes), then come back here.</p>';
+      return;
+    }
+    let sub = null;
+    try { sub = await currentSub(); } catch { /* no service worker yet */ }
+    if (!vapidKey) { try { vapidKey = (await api('GET', '/api/push/key')).publicKey; } catch { /* offline */ } }
+    el.innerHTML = sub
+      ? `<div class="row"><span class="grow">Reminders are <strong>on</strong> for this phone</span><button type="button" class="link" id="push-test">Send a test</button></div>
+         <div class="row"><span class="grow">Stop reminders on this phone</span><button type="button" class="link danger" id="push-off">Turn off</button></div>`
+      : `<button type="button" class="btn-primary" id="push-on"${vapidKey ? '' : ' disabled'}>Turn on reminders</button>
+         ${vapidKey ? '' : '<p class="muted small">Connect to the server to turn reminders on.</p>'}`;
+  }
+  async function enablePush() {
+    // Ask straight away: iPhones only allow the question right after a tap.
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { renderPush(); return; }
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(vapidKey) });
+      await api('POST', '/api/push/subscribe', sub.toJSON());
+      toast('Reminders are on for this phone');
+    } catch (e) {
+      toast("Couldn't turn on reminders: " + e.message);
+    }
+    renderPush();
+  }
+  async function disablePush() {
+    try {
+      const sub = await currentSub();
+      if (sub) {
+        await api('POST', '/api/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {});
+        await sub.unsubscribe();
+      }
+      toast('Reminders are off for this phone');
+    } catch (e) { toast(e.message); }
+    renderPush();
+  }
+  // Re-register this phone's subscription with the server now and then (cheap, and repairs a reset server).
+  async function refreshPushSub() {
+    if (!S.token || !pushSupported() || Notification.permission !== 'granted') return;
+    try {
+      const sub = await currentSub();
+      if (sub) await api('POST', '/api/push/subscribe', sub.toJSON());
+    } catch { /* offline: try next time */ }
   }
 
   async function settingsAction(fn, okMsg) {
@@ -568,19 +796,15 @@
     const t = e.target;
     if (t.id === 'sync-now') return sync().then(() => { renderSettings(); toast(syncState.status === 'idle' ? 'Up to date' : syncState.message); });
     if (t.id === 'sign-out') return signOut();
+    if (t.id === 'push-on') return enablePush();
+    if (t.id === 'push-off') return disablePush();
+    if (t.id === 'push-test') {
+      return api('POST', '/api/push/test').then((r) => toast(
+        r.sent ? 'Test sent. It should arrive in a few seconds.'
+          : r.failed ? "The server couldn't reach the notification service. Check the server has internet access."
+            : 'No phone to send to. Try turning reminders off and on.'), (e) => toast(e.message));
+    }
     if (t.id === 'pw-open') { $('pw-form').hidden = !$('pw-form').hidden; return; }
-    if (t.dataset.ltRename) {
-      const l = S.listTypes[t.dataset.ltRename];
-      const name = prompt('New name', l.name);
-      if (name && name.trim()) settingsAction(() => api('PATCH', '/api/list-types/' + l.id, { name: name.trim() }), 'Renamed');
-    }
-    if (t.dataset.ltDelete) {
-      const l = S.listTypes[t.dataset.ltDelete];
-      const n = visibleNotes().filter((x) => x.listTypeId === l.id).length;
-      if (confirm(`Delete "${l.name}"?${n ? ` Its ${n} note(s) will move to Unfiled.` : ''}`)) {
-        settingsAction(() => api('DELETE', '/api/list-types/' + l.id), 'Deleted');
-      }
-    }
     if (t.dataset.priRename) {
       const p = S.priorities[t.dataset.priRename];
       const name = prompt('New name', p.name);
@@ -597,12 +821,6 @@
     if (f.id === 'pw-form') {
       settingsAction(() => api('PUT', '/api/me/password', { currentPassword: $('pw-cur').value, newPassword: $('pw-new').value }), 'Password changed');
     }
-    if (f.id === 'lt-form') {
-      const parentId = $('lt-parent').value || null;
-      const siblings = lists().filter((l) => (l.parentId || null) === parentId);
-      const sortOrder = siblings.reduce((m, l) => Math.max(m, l.sortOrder || 0), 0) + 1;
-      settingsAction(() => api('POST', '/api/list-types', { name: $('lt-name').value.trim(), parentId, personal: $('lt-personal').checked, sortOrder }), 'List added');
-    }
     if (f.id === 'pri-form') {
       const rank = prios().reduce((m, p) => Math.max(m, p.rank || 0), 0) + 1;
       settingsAction(() => api('POST', '/api/priorities', { name: $('pri-name').value.trim(), color: $('pri-color').value, rank }), 'Priority added');
@@ -618,7 +836,11 @@
   // ---------------------------------------------------------------- start
   window.addEventListener('hashchange', route);
   window.addEventListener('online', () => sync());
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (current() === 'home') renderDueSelect(); // keep "Today, 18:00" etc. current
+    sync();
+  });
   setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 30000);
 
   const hadController = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
@@ -635,5 +857,5 @@
   }
 
   route();
-  sync();
+  sync().then(refreshPushSub);
 })();
