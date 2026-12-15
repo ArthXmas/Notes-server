@@ -6,6 +6,20 @@ sync endpoint so phones can capture notes offline and catch up later.
 
 The phones talk to this server directly over Tailscale. No cloud service or AI is involved at runtime.
 
+## The phone app
+
+The server also serves the phone app itself (in `public/`), the same way FilmRadar works: open the
+server's `https://notes.<your-tailnet>.ts.net` address on the phone and add it to the home screen.
+
+- **iPhone:** open the address in Safari, tap Share, then **Add to Home Screen**.
+- **Android:** open it in Chrome, tap ⋮, then **Add to Home screen** / **Install app**.
+
+It needs the `https://` address (not `http://notes:8080`) so it can work offline. The home screen is just
+the text box and the List and Priority dropdowns. Notes are saved on the phone first and synced through
+`/api/sync`, so capturing works with no connection. The Lists page (sections, sub-sections, search,
+priority/shared/personal/done filters) also works offline from the phone's copy. Settings has lists,
+priorities, people (admin) and password. A new server image updates the app on phones automatically.
+
 ## How sharing works
 
 - Everyone has their own login. The **first account created becomes the admin**. After that,

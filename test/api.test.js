@@ -164,3 +164,21 @@ test('REST delete and password change', async () => {
   assert.strictEqual((await call('PUT', '/api/me/password', { token: ctx.sam, body: { currentPassword: 'password456', newPassword: 'newpassword1' } })).status, 200);
   assert.strictEqual((await call('POST', '/api/auth/login', { body: { username: 'sam', password: 'newpassword1' } })).status, 200);
 });
+
+test('serves the phone app, its manifest and a versioned service worker', async () => {
+  const home = await fetch(base + '/');
+  assert.strictEqual(home.status, 200);
+  assert.match(await home.text(), /<title>Notes<\/title>/);
+  const manifest = await fetch(base + '/manifest.webmanifest');
+  assert.strictEqual(manifest.status, 200);
+  assert.match(manifest.headers.get('content-type'), /manifest\+json/);
+  assert.strictEqual((await manifest.json()).display, 'standalone');
+  const sw = await fetch(base + '/sw.js');
+  assert.strictEqual(sw.status, 200);
+  const swText = await sw.text();
+  assert.doesNotMatch(swText, /__VERSION__/);
+  const health = (await call('GET', '/api/health')).body;
+  assert.ok(swText.includes(health.app));
+  assert.strictEqual((await fetch(base + '/icons/apple-touch-icon.png')).status, 200);
+  assert.strictEqual((await call('GET', '/api/nope')).status, 401); // API paths never fall through to the app
+});
