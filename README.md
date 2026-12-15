@@ -19,7 +19,13 @@ the text box and the List, Priority and Due dropdowns, plus a settings cog. Note
 `/api/sync`, so capturing works with no connection. The Lists page (sections, sub-sections, search,
 priority/shared/personal/done filters) also works offline from the phone's copy. Settings has lists,
 priorities, people (admin) and password. Lists are added, renamed and deleted on the Lists page
-(**New list**, and the **⋯** button on each list). A new server image updates the app on phones automatically.
+(**New list**, and the **⋯** button on each list). Updating the server updates the app on phones automatically.
+
+### Recently deleted
+
+Deleting a list moves it, with its sub-sections and their notes, to **Recently deleted** (the button under
+**New list** on the Lists page) for 30 days. **Restore** brings it all back, for everyone if it's a shared
+list. Restoring a sub-section also restores the list it was in. After 30 days it no longer shows there.
 
 ### Due-date reminders
 
@@ -83,7 +89,22 @@ server itself doesn't need to be on Tailscale.
 3. Phones use `https://notes.<your-tailnet>.ts.net` (Tailscale serve, with a real certificate).
    `http://notes:8080` also works from computers on the tailnet.
 
-## Settings
+## Updating (zip, like FilmRadar)
+
+Every build on `main` publishes **notes-server.zip** on the
+[latest release](https://github.com/ArthXmas/Notes-server/releases/latest). To update:
+
+- **From the app:** Settings > Server > **Upload update zip** (admin only). The server saves it in the data
+  folder and restarts.
+- **Or by hand:** copy the zip into the data folder (any name starting `notes-server` and ending `.zip`)
+  and restart the app in TrueNAS.
+
+On start, `src/launcher.js` looks for the newest `notes-server*.zip` in the data folder. If it's new, it
+backs up the database to `backups/` (the last 10 are kept), unpacks the zip into `app/` (the previous copy
+stays in `app.old/`) and runs it. `notes.db` itself is never touched, so all lists and notes are kept. If the
+update won't start, the version built into the image runs instead. Whichever is newer wins, the zip or the
+image, so pulling a newer image also still works. An update that adds a new npm package needs a new image.
+
 
 | Variable | Default | What it does |
 |---|---|---|
@@ -94,11 +115,13 @@ server itself doesn't need to be on Tailscale.
 | `TOKEN_LIFETIME` | `180d` | How long a phone stays signed in |
 | `VAPID_SUBJECT` | repo URL | Contact URL or `mailto:` sent to push services with reminders |
 | `TZ` | UTC | Time zone used in reminder text (the HexOS YAML sets `Europe/London`) |
+| `ALLOW_CODE_UPDATES` | `true` | `false` turns off uploading update zips from Settings (copying a zip into the data folder still works) |
 
 ## Backups
 
 Everything lives in `notes.db` (plus `-wal`/`-shm` files while running) in the data folder. Include
-that folder in your TrueNAS snapshot or backup schedule.
+that folder in your TrueNAS snapshot or backup schedule. Every zip update also saves a copy first in
+`backups/notes-<date>-before-update.db`; to roll back, stop the app and copy one over `notes.db`.
 
 ## API
 
@@ -114,7 +137,9 @@ All endpoints except health, auth status, register and login need `Authorization
 | PUT | `/api/me/password` | `{ currentPassword, newPassword }` |
 | GET/POST | `/api/users` | Admin: list / create users |
 | GET/POST | `/api/list-types` | List / create (`{ name, parentId?, sortOrder?, personal? }`) |
-| PATCH/DELETE | `/api/list-types/:id` | Rename, move, reorder / delete |
+| PATCH/DELETE | `/api/list-types/:id` | Rename, move, reorder / delete (to Recently deleted, with its sub-sections) |
+| GET | `/api/list-types/deleted` | Recently deleted lists (last 30 days) with `noteCount` and `purgeAt` |
+| POST | `/api/list-types/:id/restore` | Restore a deleted list, its sub-sections deleted with it, and its parents |
 | GET/POST | `/api/priorities` | List / create (`{ name, rank, color }`) |
 | PATCH/DELETE | `/api/priorities/:id` | Edit / delete |
 | GET | `/api/notes` | Search and filter: `q`, `listTypeId`, `includeSubsections`, `priorityId` (comma list), `done`, `owner=me\|joint\|personal` |
@@ -127,6 +152,8 @@ All endpoints except health, auth status, register and login need `Authorization
 | POST | `/api/push/subscribe` | Save this phone's push subscription (`PushSubscription.toJSON()`) |
 | POST | `/api/push/unsubscribe` | `{ endpoint }` |
 | POST | `/api/push/test` | Send a test notification to my phones |
+| GET | `/api/admin/server` | Admin: version, build date, running from zip or image, backups |
+| POST | `/api/admin/update` | Admin: upload an update zip (raw body); the server restarts to apply it |
 
 ### Offline sync
 

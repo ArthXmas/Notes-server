@@ -87,6 +87,8 @@ function open(dataDir) {
   // ---- upgrades for databases made by older versions ----
   const noteCols = db.prepare('PRAGMA table_info(notes)').all().map((c) => c.name);
   if (!noteCols.includes('due_at')) db.exec('ALTER TABLE notes ADD COLUMN due_at TEXT');           // when the note is due (ISO time)
+  const listCols = db.prepare('PRAGMA table_info(list_types)').all().map((c) => c.name);
+  if (!listCols.includes('deleted_at')) db.exec('ALTER TABLE list_types ADD COLUMN deleted_at TEXT'); // for Recently deleted
   if (!noteCols.includes('reminded_at')) db.exec('ALTER TABLE notes ADD COLUMN reminded_at TEXT'); // when its reminder was sent
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_notes_due ON notes(due_at);

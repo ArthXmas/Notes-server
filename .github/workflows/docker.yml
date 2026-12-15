@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # to publish the update zip as a GitHub release
   packages: write
 
 jobs:
@@ -31,6 +31,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Stamp this build; the launcher runs whichever of the image and the update zip is newer.
+      - name: Write build.json
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          node -e "require('fs').writeFileSync('build.json', JSON.stringify({ version: require('./package.json').version, builtAt: new Date().toISOString(), commit: process.env.GITHUB_SHA.slice(0, 7), build: Number(process.env.BUILD_NUMBER) }))"
+          cat build.json
+      # The update zip: drop it in the app's data folder (or upload it in Settings) and restart.
+      - name: Make update zip
+        run: zip -r notes-server.zip src public package.json package-lock.json build.json
+      - name: Publish update zip as a release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "build-${{ github.run_number }}" notes-server.zip \
+            --title "Notes server build ${{ github.run_number }}" \
+            --notes "Update zip for commit ${GITHUB_SHA::7}. Download notes-server.zip, then upload it in Notes > Settings > Server, or copy it into the app's data folder and restart the app." \
+            --latest
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
