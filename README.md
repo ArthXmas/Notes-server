@@ -26,11 +26,13 @@ HexOS runs on TrueNAS, so it can run this as a custom Docker app. There are two 
    It publishes the image to `ghcr.io/arthxmas/notes-server`.
 2. On GitHub, open your profile > **Packages** > `notes-server` > **Package settings**, and either
    make the package public (it contains only the server code, no data or passwords) or keep it
-   private and add registry credentials on TrueNAS (a GitHub token with `read:packages`).
+   private and add registry credentials on TrueNAS (a GitHub token with `read:packages`, added under
+   **Apps > Configuration > Sign-in to a Docker registry > Add Registry**, URI `https://ghcr.io`).
 3. On the server, create a folder for the database, for example a dataset `apps/notes-server` on your pool,
-   and give user ID 1000 write access to it (`chown 1000:1000 /mnt/<pool>/apps/notes-server`).
-4. Open the TrueNAS web UI (HexOS links to it under advanced settings), then go to
-   **Apps > Discover Apps > ⋮ > Install via YAML**.
+   using **Datasets > Add Dataset** with **Dataset Preset: Apps**. That lets TrueNAS's `apps` user (568)
+   write to it, and the YAML runs the server as that user.
+4. Open the TrueNAS web UI, then go to
+   **Apps > Discover Apps > ⋮ (next to Custom App) > Install via YAML**.
 5. Paste the contents of `docker-compose.hexos.yml`, replacing the
    `/mnt/YOUR-POOL/...` path, name the app `notes-server`, and save.
 

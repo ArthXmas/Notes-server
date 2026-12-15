@@ -1,14 +1,16 @@
-# Paste this into HexOS / TrueNAS: Apps > Discover Apps > ⋮ > Install via YAML.
+# Paste this into HexOS / TrueNAS: Apps > Discover Apps > ⋮ (next to Custom App) > Install via YAML.
 # Replace the data path before installing.
 services:
   notes-server:
     image: ghcr.io/arthxmas/notes-server:latest
     container_name: notes-server
     restart: unless-stopped
+    # Run as TrueNAS's built-in apps user (568), which an "Apps" preset dataset lets write.
+    user: "568:568"
     ports:
       - "8080:8080"
     environment:
       ALLOW_REGISTRATION: "false"
     volumes:
-      # A folder on your storage pool. It must be writable by user ID 1000.
+      # A dataset created with the "Apps" dataset preset.
       - /mnt/YOUR-POOL/apps/notes-server:/data
