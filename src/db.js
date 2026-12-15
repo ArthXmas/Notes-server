@@ -84,6 +84,22 @@ function open(dataDir) {
   db.pragma('foreign_keys = ON');
   db.exec(SCHEMA);
 
+  // ---- upgrades for databases made by older versions ----
+  const noteCols = db.prepare('PRAGMA table_info(notes)').all().map((c) => c.name);
+  if (!noteCols.includes('due_at')) db.exec('ALTER TABLE notes ADD COLUMN due_at TEXT');           // when the note is due (ISO time)
+  if (!noteCols.includes('reminded_at')) db.exec('ALTER TABLE notes ADD COLUMN reminded_at TEXT'); // when its reminder was sent
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_notes_due ON notes(due_at);
+    -- One row per phone that has turned on notifications.
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      endpoint    TEXT PRIMARY KEY,
+      user_id     TEXT NOT NULL REFERENCES users(id),
+      p256dh      TEXT NOT NULL,
+      auth        TEXT NOT NULL,
+      created_at  TEXT NOT NULL
+    );
+  `);
+
   const getMeta = db.prepare('SELECT value FROM meta WHERE key = ?');
   const setMeta = db.prepare(
     'INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'

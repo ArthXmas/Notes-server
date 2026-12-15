@@ -15,10 +15,19 @@ server's `https://notes.<your-tailnet>.ts.net` address on the phone and add it t
 - **Android:** open it in Chrome, tap ⋮, then **Add to Home screen** / **Install app**.
 
 It needs the `https://` address (not `http://notes:8080`) so it can work offline. The home screen is just
-the text box and the List and Priority dropdowns. Notes are saved on the phone first and synced through
+the text box and the List, Priority and Due dropdowns, plus a settings cog. Notes are saved on the phone first and synced through
 `/api/sync`, so capturing works with no connection. The Lists page (sections, sub-sections, search,
 priority/shared/personal/done filters) also works offline from the phone's copy. Settings has lists,
-priorities, people (admin) and password. A new server image updates the app on phones automatically.
+priorities, people (admin) and password. Lists are added, renamed and deleted on the Lists page
+(**New list**, and the **⋯** button on each list). A new server image updates the app on phones automatically.
+
+### Due-date reminders
+
+Turn them on per phone in Settings > Reminders. The server checks every minute and sends one push
+notification when a note comes due (not if it's ticked off): to everyone for a note in a shared list, to the
+author for a personal one. Changing the due time sets a new reminder. On iPhone this needs iOS 16.4+ and the
+Home Screen app. Notifications go through Apple's / Google's push services, so the server needs internet
+access and the phone needs signal (Tailscale isn't needed for the notification itself).
 
 ## How sharing works
 
@@ -83,6 +92,8 @@ server itself doesn't need to be on Tailscale.
 | `ALLOW_REGISTRATION` | `false` | `true` lets anyone who can reach the server create an account |
 | `JWT_SECRET` | generated | Secret for sign-in tokens. Generated once and stored in the database if empty |
 | `TOKEN_LIFETIME` | `180d` | How long a phone stays signed in |
+| `VAPID_SUBJECT` | repo URL | Contact URL or `mailto:` sent to push services with reminders |
+| `TZ` | UTC | Time zone used in reminder text (the HexOS YAML sets `Europe/London`) |
 
 ## Backups
 
@@ -107,18 +118,22 @@ All endpoints except health, auth status, register and login need `Authorization
 | GET/POST | `/api/priorities` | List / create (`{ name, rank, color }`) |
 | PATCH/DELETE | `/api/priorities/:id` | Edit / delete |
 | GET | `/api/notes` | Search and filter: `q`, `listTypeId`, `includeSubsections`, `priorityId` (comma list), `done`, `owner=me\|joint\|personal` |
-| POST | `/api/notes` | Create (`{ id?, text, listTypeId, priorityId }`) |
+| POST | `/api/notes` | Create (`{ id?, text, listTypeId, priorityId, dueAt? }`) |
 | PATCH/DELETE | `/api/notes/:id` | Edit / delete |
 | GET | `/api/lists` | Lists page: `{ sections: [{ ..., notes, children: [...] }], unfiled }` |
 | GET | `/api/sync?since=N` | Pull changes after cursor N |
 | POST | `/api/sync` | Push offline changes |
+| GET | `/api/push/key` | Public key for push subscriptions |
+| POST | `/api/push/subscribe` | Save this phone's push subscription (`PushSubscription.toJSON()`) |
+| POST | `/api/push/unsubscribe` | `{ endpoint }` |
+| POST | `/api/push/test` | Send a test notification to my phones |
 
 ### Offline sync
 
 The phone keeps a local copy and a `cursor` number.
 
 1. **Capture offline**: the phone makes the note with its own UUID and saves it locally as "pending".
-2. **Push**: `POST /api/sync` with `{ notes: [{ id, text, listTypeId, priorityId, done, deleted, createdAt, updatedAt, baseVersion }] }`.
+2. **Push**: `POST /api/sync` with `{ notes: [{ id, text, listTypeId, priorityId, done, dueAt, deleted, createdAt, updatedAt, baseVersion }] }`.
    `baseVersion` is the note's `version` the phone last saw (leave it out for new notes).
    Each note comes back as `applied`, `rejected` (with `error`), or `conflict`.
 3. **Conflicts**: if someone else changed the note since `baseVersion`, the edit with the later

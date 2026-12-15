@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const webpush = require('web-push');
 const fs = require('fs');
 const path = require('path');
 const { open } = require('./db');
@@ -26,7 +27,12 @@ const isUuid = (v) =>
 const isIsoDate = (v) => typeof v === 'string' && !Number.isNaN(Date.parse(v));
 const bool = (v) => (v ? 1 : 0);
 
-function createApp({ dataDir = process.env.DATA_DIR || './data', jwtSecret = process.env.JWT_SECRET, allowRegistration = process.env.ALLOW_REGISTRATION === 'true' } = {}) {
+function createApp({
+  dataDir = process.env.DATA_DIR || './data',
+  jwtSecret = process.env.JWT_SECRET,
+  allowRegistration = process.env.ALLOW_REGISTRATION === 'true',
+  pushSend = null, // tests pass a fake; normally web-push sends through Apple / Google push services
+} = {}) {
   const store = open(dataDir);
   const { db, nextVersion, currentVersion, getMeta, setMeta } = store;
 
@@ -43,7 +49,7 @@ function createApp({ dataDir = process.env.DATA_DIR || './data', jwtSecret = pro
   const priorityOut = (r) => ({ id: r.id, name: r.name, rank: r.rank, color: r.color, version: r.version, updatedAt: r.updated_at, deleted: !!r.deleted });
   const noteOut = (r) => ({
     id: r.id, userId: r.user_id, author: r.author ?? undefined, text: r.text, listTypeId: r.list_type_id, priorityId: r.priority_id,
-    done: !!r.done, createdAt: r.created_at, updatedAt: r.updated_at, version: r.version, deleted: !!r.deleted,
+    done: !!r.done, dueAt: r.due_at || null, createdAt: r.created_at, updatedAt: r.updated_at, version: r.version, deleted: !!r.deleted,
   });
 
   // SQL for "user @me can see note n" (needs: LEFT JOIN list_types lt ON lt.id = n.list_type_id)
@@ -74,9 +80,11 @@ function createApp({ dataDir = process.env.DATA_DIR || './data', jwtSecret = pro
     prioritiesSince: db.prepare('SELECT * FROM priorities WHERE version > ? ORDER BY version'),
 
     noteById: db.prepare('SELECT * FROM notes WHERE id = ?'),
-    insertNote: db.prepare(`INSERT INTO notes(id, user_id, text, list_type_id, priority_id, done, created_at, updated_at, version, deleted)
-                            VALUES(@id, @user_id, @text, @list_type_id, @priority_id, @done, @created_at, @updated_at, @version, @deleted)`),
+    insertNote: db.prepare(`INSERT INTO notes(id, user_id, text, list_type_id, priority_id, done, due_at, created_at, updated_at, version, deleted)
+                            VALUES(@id, @user_id, @text, @list_type_id, @priority_id, @done, @due_at, @created_at, @updated_at, @version, @deleted)`),
+    // A new due time means a new reminder (right-hand sides see the old row values).
     updateNote: db.prepare(`UPDATE notes SET text = @text, list_type_id = @list_type_id, priority_id = @priority_id, done = @done,
+                            reminded_at = CASE WHEN due_at IS @due_at THEN reminded_at ELSE NULL END, due_at = @due_at,
                             updated_at = @updated_at, version = @version, deleted = @deleted WHERE id = @id`),
     notesSince: db.prepare(`SELECT n.*, u.display_name AS author FROM notes n JOIN users u ON u.id = n.user_id
                             LEFT JOIN list_types lt ON lt.id = n.list_type_id
@@ -128,6 +136,11 @@ function createApp({ dataDir = process.env.DATA_DIR || './data', jwtSecret = pro
     const p = q.priorityById.get(id);
     if (!p) throw new HttpError(400, `Unknown priorityId ${id}`);
     return id;
+  }
+  function checkDue(v) {
+    if (v == null || v === '') return null;
+    if (!isIsoDate(v)) throw new HttpError(400, 'dueAt must be a date and time');
+    return new Date(v).toISOString();
   }
   function checkText(text) {
     if (text == null) return '';
@@ -370,7 +383,7 @@ function createApp({ dataDir = process.env.DATA_DIR || './data', jwtSecret = pro
     if (q.noteById.get(id)) throw new HttpError(409, 'A note with that id already exists');
     q.insertNote.run({
       id, user_id: req.user.id, text: checkText(b.text), list_type_id: checkListType(b.listTypeId ?? null, req.user),
-      priority_id: checkPriority(b.priorityId ?? null), done: bool(b.done),
+      priority_id: checkPriority(b.priorityId ?? null), done: bool(b.done), due_at: checkDue(b.dueAt),
       created_at: isIsoDate(b.createdAt) ? b.createdAt : now, updated_at: now, version: nextVersion(), deleted: 0,
     });
     res.status(201);
@@ -387,6 +400,7 @@ function createApp({ dataDir = process.env.DATA_DIR || './data', jwtSecret = pro
       list_type_id: b.listTypeId !== undefined ? checkListType(b.listTypeId, req.user, cur.user_id) : cur.list_type_id,
       priority_id: b.priorityId !== undefined ? checkPriority(b.priorityId) : cur.priority_id,
       done: b.done !== undefined ? bool(b.done) : cur.done,
+      due_at: b.dueAt !== undefined ? checkDue(b.dueAt) : cur.due_at,
       updated_at: new Date().toISOString(), version: nextVersion(), deleted: 0,
     });
     return noteOut(q.noteById.get(cur.id));
@@ -463,7 +477,7 @@ function createApp({ dataDir = process.env.DATA_DIR || './data', jwtSecret = pro
           if (!cur) {
             q.insertNote.run({
               id: c.id, user_id: req.user.id, text: checkText(c.text), list_type_id: checkListType(c.listTypeId ?? null, req.user),
-              priority_id: checkPriority(c.priorityId ?? null), done: bool(c.done),
+              priority_id: checkPriority(c.priorityId ?? null), done: bool(c.done), due_at: checkDue(c.dueAt),
               created_at: isIsoDate(c.createdAt) ? c.createdAt : updatedAt, updated_at: updatedAt, version: nextVersion(), deleted: bool(c.deleted),
             });
             results.push({ id: c.id, status: 'applied', version: q.noteById.get(c.id).version });
@@ -485,6 +499,7 @@ function createApp({ dataDir = process.env.DATA_DIR || './data', jwtSecret = pro
             list_type_id: c.listTypeId !== undefined ? checkListType(c.listTypeId, req.user, cur.user_id) : cur.list_type_id,
             priority_id: c.priorityId !== undefined ? checkPriority(c.priorityId) : cur.priority_id,
             done: c.done !== undefined ? bool(c.done) : cur.done,
+            due_at: c.dueAt !== undefined ? checkDue(c.dueAt) : cur.due_at,
             updated_at: updatedAt, version: nextVersion(), deleted: c.deleted !== undefined ? bool(c.deleted) : cur.deleted,
           });
           const version = q.noteById.get(c.id).version;
@@ -498,6 +513,88 @@ function createApp({ dataDir = process.env.DATA_DIR || './data', jwtSecret = pro
     return { results, cursor: currentVersion() };
   }));
 
+  // ---------- push notifications ----------
+  // Keys that identify this server to Apple's and Google's push services. Made once, kept in the database.
+  let vapid = getMeta.get('vapid');
+  vapid = vapid ? JSON.parse(vapid.value) : null;
+  if (!vapid) {
+    vapid = webpush.generateVAPIDKeys();
+    setMeta.run('vapid', JSON.stringify(vapid));
+  }
+  const vapidSubject = process.env.VAPID_SUBJECT || 'https://github.com/ArthXmas/Notes-server';
+  const send = pushSend || ((sub, payload) => webpush.sendNotification(sub, payload, {
+    TTL: 12 * 3600, vapidDetails: { subject: vapidSubject, publicKey: vapid.publicKey, privateKey: vapid.privateKey },
+  }));
+  const pq = {
+    upsert: db.prepare(`INSERT INTO push_subscriptions(endpoint, user_id, p256dh, auth, created_at) VALUES(?,?,?,?,?)
+                        ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth`),
+    remove: db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?'),
+    forUser: db.prepare('SELECT * FROM push_subscriptions WHERE user_id = ?'),
+    due: db.prepare(`SELECT n.*, lt.name AS list_name, lt.owner_id AS list_owner FROM notes n
+                     LEFT JOIN list_types lt ON lt.id = n.list_type_id
+                     WHERE n.due_at IS NOT NULL AND n.reminded_at IS NULL AND n.deleted = 0 AND n.done = 0
+                       AND n.due_at <= @now AND n.due_at > @oldest`),
+    markReminded: db.prepare('UPDATE notes SET reminded_at = ? WHERE id = ?'),
+  };
+
+  async function sendToUser(userId, message) {
+    let sent = 0, failed = 0;
+    for (const s of pq.forUser.all(userId)) {
+      try {
+        await send({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(message));
+        sent++;
+      } catch (e) {
+        failed++;
+        // The phone turned notifications off or the app was removed: forget it.
+        if (e && (e.statusCode === 404 || e.statusCode === 410)) pq.remove.run(s.endpoint);
+        else console.error('Push failed:', (e && (e.body || e.message)) || e);
+      }
+    }
+    return { sent, failed };
+  }
+
+  // Sends a reminder for each note that has come due (and wasn't ticked off), once.
+  // Who gets it: the author, plus everyone when the note is in a shared list.
+  async function runReminders(now = new Date()) {
+    const due = pq.due.all({ now: now.toISOString(), oldest: new Date(now - 24 * 3600 * 1000).toISOString() });
+    for (const n of due) {
+      pq.markReminded.run(now.toISOString(), n.id);
+      const shared = n.list_type_id && n.list_name && n.list_owner == null;
+      const people = shared ? q.allUsers.all().map((u) => u.id) : [n.user_id];
+      const when = new Date(n.due_at).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+      const message = {
+        title: n.text.length > 80 ? n.text.slice(0, 79) + '…' : n.text,
+        body: `Due ${when}${n.list_name ? ' · ' + n.list_name : ''}`,
+        tag: n.id,
+        url: '/#lists',
+      };
+      for (const id of people) await sendToUser(id, message);
+    }
+    return due.length;
+  }
+
+  app.get('/api/push/key', route(() => ({ publicKey: vapid.publicKey })));
+  app.post('/api/push/subscribe', route((req, res) => {
+    const { endpoint, keys } = req.body || {};
+    if (typeof endpoint !== 'string' || !/^https:\/\//.test(endpoint) || !keys || typeof keys.p256dh !== 'string' || typeof keys.auth !== 'string') {
+      throw new HttpError(400, 'Not a valid push subscription');
+    }
+    pq.upsert.run(endpoint, req.user.id, keys.p256dh, keys.auth, new Date().toISOString());
+    res.status(201);
+    return { ok: true };
+  }));
+  app.post('/api/push/unsubscribe', route((req) => {
+    const { endpoint } = req.body || {};
+    if (typeof endpoint === 'string') pq.remove.run(endpoint);
+    return { ok: true };
+  }));
+  app.post('/api/push/test', async (req, res, next) => {
+    try {
+      const r = await sendToUser(req.user.id, { title: 'Notes', body: 'Notifications are working on this phone.', tag: 'test', url: '/#home' });
+      res.json(r);
+    } catch (e) { next(e); }
+  });
+
   // ---------- errors ----------
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found')));
   // eslint-disable-next-line no-unused-vars
@@ -509,6 +606,7 @@ function createApp({ dataDir = process.env.DATA_DIR || './data', jwtSecret = pro
   });
 
   app.locals.store = store;
+  app.locals.runReminders = runReminders;
   return app;
 }
 
