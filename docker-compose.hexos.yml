@@ -2,6 +2,10 @@
 # Same pattern as FilmRadar: a Tailscale sidecar gives the app its own tailnet machine ("notes")
 # with an https://notes.<tailnet>.ts.net address. Replace the auth key and the data path before installing.
 # The data path should be a dataset created with the "Apps" dataset preset (writable by the apps user, 568).
+# The "updater" service installs new versions by itself: once an hour it checks for a new notes-server image
+# and, if there is one, restarts notes-server on it (the database is backed up first). It only touches
+# containers labelled with scope "notes", so FilmRadar and other apps are left alone.
+# To go back to manual updates, change the enable label on notes-server to "false".
 services:
   notes-server:
     image: ghcr.io/arthxmas/notes-server:latest
@@ -11,6 +15,9 @@ services:
     environment:
       ALLOW_REGISTRATION: "false"
       TZ: Europe/London
+    labels:
+      com.centurylinklabs.watchtower.enable: "true"
+      com.centurylinklabs.watchtower.scope: notes
     network_mode: service:tailscale
     restart: unless-stopped
     volumes:
@@ -34,6 +41,14 @@ services:
     restart: unless-stopped
     volumes:
       - tailscale-state:/var/lib/tailscale
+  updater:
+    image: nickfedor/watchtower:latest
+    command: --interval 3600 --label-enable --scope notes --cleanup
+    environment:
+      TZ: Europe/London
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
 configs:
   serve:
     content: |

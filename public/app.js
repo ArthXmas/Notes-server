@@ -806,7 +806,7 @@
     const built = info.builtAt ? `built ${new Date(info.builtAt).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` : 'local build';
     el.innerHTML = `
       <p>Version ${esc(info.version)}, ${esc(built)}${info.commit ? ` (${esc(info.commit)})` : ''}. Running from the ${info.runningFrom === 'zip' ? 'update zip' : 'server image'}.</p>
-      <p class="muted">Your lists and notes are kept through every update, and the database is backed up first${info.backups.length ? ` (${info.backups.length} backup${info.backups.length === 1 ? '' : 's'} so far)` : ''}.</p>
+      <p class="muted">If the automatic updater is set up on the server, new versions install themselves within an hour. Your lists and notes are kept through every update, and the database is backed up first${info.backups.length ? ` (${info.backups.length} backup${info.backups.length === 1 ? '' : 's'} so far)` : ''}.</p>
       ${info.updatesAllowed ? `
       <ol class="steps">
         <li>Download <strong>notes-server.zip</strong> from the <a href="${RELEASE_URL}" target="_blank" rel="noopener">latest release</a>.</li>

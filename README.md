@@ -89,9 +89,21 @@ server itself doesn't need to be on Tailscale.
 3. Phones use `https://notes.<your-tailnet>.ts.net` (Tailscale serve, with a real certificate).
    `http://notes:8080` also works from computers on the tailnet.
 
-## Updating (zip, like FilmRadar)
+## Updating
 
-Every build on `main` publishes **notes-server.zip** on the
+### Automatic (the default in `docker-compose.hexos.yml`)
+
+Every push to `main` builds a new `ghcr.io/arthxmas/notes-server:latest` image. The YAML's `updater`
+service ([Watchtower](https://github.com/nicholas-fedor/watchtower), the maintained fork) checks once an hour
+and, when there's a new image, restarts `notes-server` on it. Nothing to do by hand. On the first start of
+any new version the launcher backs up `notes.db` to `backups/` first, so lists and notes are always kept.
+The updater only manages containers labelled `com.centurylinklabs.watchtower.scope: notes`, so other apps
+(FilmRadar, Finance) aren't touched. To switch back to manual updates, set the `enable` label on
+`notes-server` to `"false"`.
+
+### By zip (manual fallback, like FilmRadar)
+
+Every build on `main` also publishes **notes-server.zip** on the
 [latest release](https://github.com/ArthXmas/Notes-server/releases/latest). To update:
 
 - **From the app:** Settings > Server > **Upload update zip** (admin only). The server saves it in the data
@@ -104,6 +116,7 @@ backs up the database to `backups/` (the last 10 are kept), unpacks the zip into
 stays in `app.old/`) and runs it. `notes.db` itself is never touched, so all lists and notes are kept. If the
 update won't start, the version built into the image runs instead. Whichever is newer wins, the zip or the
 image, so pulling a newer image also still works. An update that adds a new npm package needs a new image.
+Whenever a version runs for the first time, whichever way it arrived, the database is backed up first.
 
 
 | Variable | Default | What it does |

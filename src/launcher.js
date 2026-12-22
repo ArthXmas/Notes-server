@@ -19,6 +19,7 @@ const APP_DIR = path.join(DATA_DIR, 'app');
 const OLD_DIR = path.join(DATA_DIR, 'app.old');
 const NEW_DIR = path.join(DATA_DIR, 'app.new');
 const MARKER = path.join(APP_DIR, '.unpacked-from');
+const LAST_RUN = path.join(DATA_DIR, '.last-version'); // build that ran last, to spot a new version
 const KEEP_BACKUPS = 10;
 
 const log = (...a) => console.log('[launcher]', ...a);
@@ -96,6 +97,7 @@ function unpack(zipFile) {
   fs.renameSync(NEW_DIR, APP_DIR);
 }
 
+let backedUp = false;
 function applyUpdateIfAny() {
   const z = newestZip();
   if (!z) return;
@@ -106,7 +108,7 @@ function applyUpdateIfAny() {
   log('New update found:', path.basename(z.file));
   try {
     const b = backupDatabase('before-update');
-    if (b) log('Database backed up to', b);
+    if (b) { log('Database backed up to', b); backedUp = true; }
     unpack(z.file);
     fs.writeFileSync(MARKER, sig + '\n');
     log('Update unpacked into', APP_DIR, 'built', buildInfo(APP_DIR).builtAt || '(unknown)');
@@ -124,10 +126,31 @@ function pickAppDir() {
   return imageBuilt > zipBuilt ? BUNDLED : APP_DIR;
 }
 
+// A new version is about to run for the first time (a new image, e.g. from the automatic updater,
+// or a new zip): back up the database first, so every update keeps a copy of all lists and notes.
+function backupIfNewVersion(dir) {
+  const b = buildInfo(dir);
+  const id = `${b.builtAt || ''} ${b.commit || ''}`.trim() || 'unknown';
+  let last = null;
+  try { last = fs.readFileSync(LAST_RUN, 'utf8').trim(); } catch { /* first start with this launcher */ }
+  if (last === id) return;
+  if (!backedUp) {
+    try {
+      const file = backupDatabase('before-update');
+      if (file) log(last ? 'New version' : 'Version', id, '- database backed up to', file);
+    } catch (e) {
+      log('Could not back up the database:', e.message, '- will try again on the next start.');
+      return;
+    }
+  }
+  try { fs.writeFileSync(LAST_RUN, id + '\n'); } catch { /* read-only data folder: try again next start */ }
+}
+
 function main() {
   applyUpdateIfAny();
   const dir = pickAppDir();
   log('Starting', dir === BUNDLED ? 'the version built into the image' : 'the version from the update zip', buildInfo(dir).builtAt || '');
+  backupIfNewVersion(dir);
   process.env.NOTES_APP_DIR = dir;
   try {
     require(path.join(dir, 'src', 'server.js'));

@@ -89,6 +89,20 @@ test('launcher backs up the database, unpacks the zip and starts it, keeping not
   assert.strictEqual(fs.readdirSync(path.join(dataDir, 'backups')).length, 1);
 });
 
+test('a new version arriving any other way (like a new image) is backed up once before it starts', () => {
+  const run = () => execFileSync(process.execPath, [path.join(__dirname, '..', 'src', 'launcher.js')], {
+    env: { ...process.env, DATA_DIR: dataDir }, encoding: 'utf8',
+  });
+  const count = () => fs.readdirSync(path.join(dataDir, 'backups')).length;
+  const before = count();
+  // Pretend an older version ran last time, as after the updater pulls a new image.
+  fs.writeFileSync(path.join(dataDir, '.last-version'), '2020-01-01T00:00:00Z old\n');
+  assert.match(run(), /New version .* database backed up/);
+  assert.strictEqual(count(), before + 1);
+  run();
+  assert.strictEqual(count(), before + 1, 'no second backup for the same version');
+});
+
 test('launcher falls back to the built-in version if the update fails to start', () => {
   fs.rmSync(path.join(dataDir, 'started-from'), { force: true });
   for (const f of fs.readdirSync(dataDir)) if (f.endsWith('.zip')) fs.rmSync(path.join(dataDir, f));
