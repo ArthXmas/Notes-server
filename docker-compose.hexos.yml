@@ -6,6 +6,9 @@
 # and, if there is one, restarts notes-server on it (the database is backed up first). It only touches
 # containers labelled with scope "notes", so FilmRadar and other apps are left alone.
 # To go back to manual updates, change the enable label on notes-server to "false".
+# Another updater on the same server (e.g. the finance app's) must have its own --scope, or --scope none,
+# otherwise Watchtower treats it as a duplicate: an unscoped updater stops other updaters and updates every
+# labelled container, Notes included.
 services:
   notes-server:
     image: ghcr.io/arthxmas/notes-server:latest
@@ -44,6 +47,8 @@ services:
   updater:
     image: nickfedor/watchtower:latest
     command: --interval 3600 --label-enable --scope notes --cleanup
+    labels:
+      com.centurylinklabs.watchtower.scope: notes
     environment:
       TZ: Europe/London
     restart: unless-stopped

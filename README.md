@@ -101,6 +101,10 @@ The updater only manages containers labelled `com.centurylinklabs.watchtower.sco
 (FilmRadar, Finance) aren't touched. To switch back to manual updates, set the `enable` label on
 `notes-server` to `"false"`.
 
+If another app on the same server runs its own Watchtower, that one needs its own `--scope` (or `--scope none`).
+An unscoped Watchtower treats other instances as duplicates and stops them, and it updates every labelled
+container regardless of scope ([Watchtower docs](https://containrrr.dev/watchtower/running-multiple-instances/)).
+
 ### By zip (manual fallback, like FilmRadar)
 
 Every build on `main` also publishes **notes-server.zip** on the
