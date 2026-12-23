@@ -32,6 +32,7 @@ body {
 a { color: var(--accent); }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
+.skin-only { display: none; } /* parts that only some skins show: see skins.css */
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .muted { color: var(--ink-2); }
 .small { font-size: 13px; }
@@ -238,3 +239,19 @@ mark { background: #FFF1A8; color: inherit; border-radius: 3px; }
 .bin-row { padding: 6px 0; }
 #bin-list { max-height: 55vh; overflow-y: auto; }
 .file-btn { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+
+/* ---------- skin picker ---------- */
+.skins { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 6px; margin: 0; padding: 0; border: 0; }
+.skin { position: relative; display: flex; flex-direction: column; gap: 5px; text-align: center; font-size: 13px; line-height: 18px; font-weight: 500; cursor: pointer; }
+.skin input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.skin-pic { display: block; padding: 3px; border: 3px solid transparent; border-radius: 14px; }
+.skin-mini { display: flex; flex-direction: column; gap: 4px; height: 76px; padding: 9px 8px; border-radius: 10px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .18); }
+.skin-mini i { display: block; height: 5px; border-radius: 4px; }
+.skin-mini i:nth-child(1) { width: 80%; }
+.skin-mini i:nth-child(2) { width: 50%; margin-bottom: auto; }
+.skin-mini i:nth-child(3) { height: 6px; }
+.skin-mini i:nth-child(4) { height: 11px; }
+.skin-mini.square i { border-radius: 0; }
+.skin input:checked ~ .skin-pic { border-color: var(--accent); }
+.skin input:checked ~ .skin-name { font-weight: 700; }
+.skin input:focus-visible ~ .skin-pic { outline: 2px solid var(--accent); outline-offset: 2px; }

@@ -8,13 +8,36 @@ const SHELL = [
   '/',
   '/app.js',
   '/styles.css',
+  '/skins.js',
+  '/skins.css',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/apple-touch-icon.png',
 ];
+// The skins' fonts never change, so they have a cache of their own that updates leave alone.
+const FONT_CACHE = 'notes-fonts';
+const FONTS = [
+  'archivo', 'barlow-semi-condensed-400', 'barlow-semi-condensed-500', 'barlow-semi-condensed-600', 'barlow-semi-condensed-700',
+  'figtree', 'gabarito', 'handjet', 'instrument-sans', 'newsreader', 'newsreader-italic', 'onest', 'outfit', 'shantell-sans',
+].map((f) => `/fonts/${f}.woff2`);
+
+// Fetch any font this phone doesn't have yet, so every skin works offline. A font that can't be
+// fetched now never stops an update: it is fetched and kept the first time a skin uses it.
+async function cacheFonts() {
+  const c = await caches.open(FONT_CACHE);
+  await Promise.all(FONTS.map(async (u) => { if (!(await c.match(u))) await c.add(u).catch(() => {}); }));
+}
+async function font(req) {
+  const hit = await caches.match(req);
+  if (hit) return hit;
+  const res = await fetch(req);
+  if (res.ok) { const c = await caches.open(FONT_CACHE); await c.put(req, res.clone()); }
+  return res;
+}
 
 self.addEventListener('install', (event) => {
+  event.waitUntil(cacheFonts().catch(() => {}));
   event.waitUntil(
     caches.open(CACHE)
       .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' }))))
@@ -40,6 +63,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(caches.match('/').then((hit) => hit || fetch(req)));
     return;
   }
+  if (url.pathname.startsWith('/fonts/')) { event.respondWith(font(req)); return; }
   event.respondWith(caches.match(req, { ignoreSearch: true }).then((hit) => hit || fetch(req)));
 });
 
