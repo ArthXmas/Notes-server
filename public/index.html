@@ -13,12 +13,15 @@
 <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/skins.css">
+<script src="/skins.js"></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
 
 <!-- Sign in / first-run setup -->
 <main id="screen-auth" class="screen auth" hidden>
+  <div class="auth-art skin-only" aria-hidden="true"><span>Notes</span></div>
   <div class="auth-card">
     <img src="/icons/icon-192.png" alt="" class="auth-logo" width="72" height="72">
     <h1 id="auth-title">Sign in</h1>
@@ -50,6 +53,7 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
       <span id="sync-label">Connecting…</span>
     </div>
+    <span class="home-title skin-only" aria-hidden="true">Notes</span>
     <div class="home-actions">
       <a href="#lists" class="btn-pill" id="go-lists">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
@@ -66,22 +70,22 @@
     <div class="selects">
       <div class="field">
         <label for="list-sel">List</label>
-        <div class="select-wrap"><select id="list-sel"></select></div>
+        <div class="select-wrap"><span class="sel-text skin-only" id="list-sel-text" aria-hidden="true"></span><select id="list-sel"></select></div>
       </div>
       <div class="field">
         <label for="pri-sel">Priority</label>
-        <div class="select-wrap"><select id="pri-sel"></select></div>
+        <div class="select-wrap"><span class="sel-text skin-only" id="pri-sel-text" aria-hidden="true"></span><select id="pri-sel"></select></div>
       </div>
       <div class="field span2">
         <label for="due-sel">Due</label>
-        <div class="select-wrap"><select id="due-sel"></select></div>
+        <div class="select-wrap"><span class="sel-text skin-only" id="due-sel-text" aria-hidden="true"></span><select id="due-sel"></select></div>
       </div>
       <div class="field span2" id="due-pick-field" hidden>
         <label for="due-pick">Due date and time</label>
         <input id="due-pick" type="datetime-local">
       </div>
     </div>
-    <button type="submit" class="btn-primary btn-save" id="save-btn" disabled>Save note</button>
+    <button type="submit" class="btn-primary btn-save" id="save-btn" disabled>Save<span class="save-more"> note</span></button>
   </form>
 </main>
 
@@ -89,12 +93,14 @@
 <main id="screen-lists" class="screen lists" hidden>
   <header class="lists-head">
     <div class="lists-titlebar">
-      <a href="#home" class="icon-btn" aria-label="Back to capture">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+      <a href="#home" class="icon-btn write-link" aria-label="Back to capture">
+        <svg class="back" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        <svg class="pen skin-only" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span class="write-word skin-only" aria-hidden="true">Write</span>
       </a>
       <h1>Lists</h1>
       <span id="total-label" class="muted small"></span>
-      <a href="#settings" class="icon-btn" aria-label="Settings">
+      <a href="#settings" class="icon-btn lists-cog" aria-label="Settings">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
       </a>
     </div>
@@ -104,7 +110,12 @@
       <input id="search" type="search" placeholder="Search all lists" autocomplete="off">
     </div>
     <div class="chips" id="chips"></div>
+    <div class="show-field skin-only">
+      <label for="show-sel">Show</label>
+      <div class="select-wrap"><span class="sel-text skin-only" id="show-sel-text" aria-hidden="true"></span><select id="show-sel"></select></div>
+    </div>
   </header>
+  <nav class="list-tabs skin-only" id="list-tabs" aria-label="Lists"></nav>
   <div class="lists-body" id="lists-body"></div>
 </main>
 

@@ -21,6 +21,17 @@ priority/shared/personal/done filters) also works offline from the phone's copy.
 priorities, people (admin) and password. Lists are added, renamed and deleted on the Lists page
 (**New list**, and the **⋯** button on each list). Updating the server updates the app on phones automatically.
 
+### Skins
+
+Settings > **Skin** changes the look of the whole app on that phone: Blank, Night, Colour, Board, Grid, Ruled,
+Coast, Pocket, Ticket or Press. **Original** is the standard look and the default. The choice is kept on the phone
+(not on the server), so everyone picks their own, and it stays through updates and signing out.
+
+`public/skins.js` lists the skins and `public/skins.css` styles them; Original is `styles.css` on its own. The fonts
+are in `public/fonts` (SIL Open Font Licence, see `fonts/licences`), so skins work offline and load nothing from the
+internet. To add a skin, add it to the list in `skins.js`, give it a block in `skins.css`, and add any new font to
+`FONTS` in `sw.js`.
+
 ### Recently deleted
 
 Deleting a list moves it, with its sub-sections and their notes, to **Recently deleted** (the button under

@@ -163,6 +163,28 @@
     sel.innerHTML = options.map((o) => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join('');
     if (value && options.some((o) => o.id === value)) sel.value = value;
   }
+  // The skins draw the chosen value themselves, over the real (see-through) dropdown.
+  function showChosen() {
+    const id = $('list-sel').value;
+    const l = S.listTypes[id];
+    const [parent, leaf] = l ? [listLabel(id).slice(0, -l.name.length), l.name] : ['', 'No lists yet'];
+    $('list-sel-text').innerHTML = `<span class="sel-parent">${esc(parent)}</span>${esc(leaf)}`;
+    const pri = S.priorities[$('pri-sel').value];
+    $('pri-sel-text').textContent = pri ? pri.name : 'None';
+    const due = chosenDue();
+    $('due-sel-text').textContent = due ? dueLabel(due) : ($('due-sel').value ? 'Pick a date' : 'No date');
+    const tone = l ? toneOf(rootOf(id).id) : null;
+    setTone($('screen-home'), tone);
+    if (current() === 'home') Skins.paintBar('home', tone);
+  }
+  // Each top-level list has a number, which the Colour skin turns into a colour.
+  function toneOf(rootId) {
+    const i = roots().findIndex((l) => l.id === rootId);
+    return i < 0 ? null : i % 5;
+  }
+  function setTone(el, tone) {
+    if (tone == null) delete el.dataset.tone; else el.dataset.tone = tone;
+  }
   const priColors = (p) => {
     // Soft background + readable text from the priority's colour.
     const base = (p && p.color) || '#8C96A3';
@@ -274,6 +296,7 @@
     if (r === 'home') renderHome();
     if (r === 'lists') renderLists();
     if (r === 'settings') renderSettings();
+    if (r !== 'home') Skins.paintBar(r);
     window.scrollTo(0, 0);
   }
   const current = () => screens.find((s) => !$('screen-' + s).hidden);
@@ -351,6 +374,7 @@
     const pending = pendingCount();
     el.classList.toggle('offline', syncState.status === 'offline');
     el.classList.toggle('error', syncState.status === 'error');
+    el.classList.toggle('quiet', !pending && (syncState.status === 'idle' || syncState.status === 'syncing')); // nothing to tell: skins hide it
     let label;
     if (syncState.status === 'syncing') label = 'Syncing…';
     else if (syncState.status === 'offline') label = 'Offline' + (pending ? ` · ${pending} waiting to sync` : '');
@@ -364,11 +388,13 @@
     const po = prios().map((p) => ({ id: p.id, label: p.name }));
     const midDefault = po[Math.floor(po.length / 2)];
     fillSelect($('pri-sel'), po.length ? po : [{ id: '', label: 'None' }], $('pri-sel').value || S.lastPri || (midDefault && midDefault.id));
+    showChosen();
   }
   function renderDueSelect() {
     const keep = $('due-sel').value;
     fillSelect($('due-sel'), dueChoices(), keep);
     $('due-pick-field').hidden = $('due-sel').value !== 'pick';
+    showChosen();
   }
   function renderHome() {
     renderSync();
@@ -380,7 +406,9 @@
     const pick = $('due-sel').value === 'pick';
     $('due-pick-field').hidden = !pick;
     if (pick && !$('due-pick').value) $('due-pick').value = toLocalInput(at(1, 9));
+    showChosen();
   });
+  $('due-pick').addEventListener('input', showChosen);
   function chosenDue() {
     const v = $('due-sel').value;
     if (!v) return null;
@@ -390,8 +418,8 @@
   }
   function updateSaveBtn() { $('save-btn').disabled = !$('note-text').value.trim(); }
   $('note-text').addEventListener('input', updateSaveBtn);
-  $('list-sel').addEventListener('change', () => { S.lastList = $('list-sel').value; save(); });
-  $('pri-sel').addEventListener('change', () => { S.lastPri = $('pri-sel').value; save(); });
+  $('list-sel').addEventListener('change', () => { S.lastList = $('list-sel').value; save(); showChosen(); });
+  $('pri-sel').addEventListener('change', () => { S.lastPri = $('pri-sel').value; save(); showChosen(); });
   $('capture').addEventListener('submit', (e) => {
     e.preventDefault();
     const text = $('note-text').value.trim();
@@ -411,6 +439,8 @@
     $('due-pick').value = '';
     $('due-pick-field').hidden = true;
     updateSaveBtn();
+    showChosen();
+    if (listTypeId) { F.tab = F.only = rootOf(listTypeId).id; }
     toast('Saved to ' + listLabel(listTypeId) + (dueAt ? ' · due ' + dueLabel(dueAt) : ''));
     synced.then(() => {
       if (S.notes[id] && S.notes[id].dirty) toast('Saved on this phone. It will sync when the server can be reached.');
@@ -419,6 +449,8 @@
 
   // ---------------------------------------------------------------- lists page
   const F = { q: '', owner: 'all', pri: new Set(), showDone: false, due: false, collapsed: new Set(JSON.parse(localStorage.getItem('notes-collapsed') || '[]')) };
+  // For skins that show one list at a time (tab) or one open list (only). undefined = the first list.
+  F.tab = undefined; F.only = undefined;
   $('search').addEventListener('input', () => { F.q = $('search').value; renderLists(); });
 
   function renderChips() {
@@ -440,6 +472,26 @@
     if (b.dataset.due) F.due = !F.due;
     renderLists();
   });
+  // The same filters as one dropdown, for skins that show "Show everything" instead of the chips.
+  function renderShow() {
+    const pri = prios().filter((p) => F.pri.has(p.id));
+    const opts = [['all', 'Everything'], ['shared', 'Shared lists'], ['personal', 'Personal lists'],
+      ...prios().map((p) => ['pri:' + p.id, p.name + ' priority']), ['due', 'Notes with a due date'], ['done', 'Everything, with done notes']];
+    const value = pri.length ? 'pri:' + pri[0].id : F.due ? 'due' : F.owner !== 'all' ? F.owner : F.showDone ? 'done' : 'all';
+    fillSelect($('show-sel'), opts.map(([id, label]) => ({ id, label })), value);
+    const label = opts.find((o) => o[0] === value)[1];
+    $('show-sel-text').textContent = label[0].toLowerCase() + label.slice(1);
+  }
+  function clearFilters() { F.owner = 'all'; F.pri.clear(); F.due = false; F.showDone = false; }
+  $('show-sel').addEventListener('change', () => {
+    const v = $('show-sel').value;
+    clearFilters();
+    if (v === 'shared' || v === 'personal') F.owner = v;
+    if (v === 'due') F.due = true;
+    if (v === 'done') F.showDone = true;
+    if (v.startsWith('pri:')) F.pri.add(v.slice(4));
+    renderLists();
+  });
 
   function highlight(text, q) {
     if (!q) return esc(text);
@@ -451,14 +503,18 @@
   function noteRow(n, q) {
     const p = S.priorities[n.priorityId];
     const c = priColors(p);
-    const status = n.error ? `<span class="failed"> · Not saved: ${esc(n.error)}</span>` : (n.dirty ? '<span class="pending"> · Waiting to sync</span>' : '');
-    return `<div class="note${n.done ? ' done' : ''}" data-id="${esc(n.id)}">
+    const ps = prios();
+    const status = n.error ? `<span class="failed"><span class="sep"> · </span>Not saved: ${esc(n.error)}</span>` : (n.dirty ? '<span class="pending"><span class="sep"> · </span>Waiting to sync</span>' : '');
+    // For the skins: the first priority is the most urgent, the middle one is the default.
+    const cls = [n.done && 'done', status && 'has-status', n.dueAt && 'has-due',
+      p && ps.length > 1 && p.id === ps[0].id && 'pri-top', p && p.id === ps[Math.floor(ps.length / 2)].id && 'pri-mid'].filter(Boolean);
+    return `<div class="${['note', ...cls].join(' ')}" data-id="${esc(n.id)}">
       <button type="button" class="check" data-act="toggle" aria-label="${n.done ? 'Mark not done' : 'Mark done'}: ${esc(n.text.slice(0, 60))}">
         <span class="box"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>
       </button>
       <button type="button" class="note-main" data-act="edit" aria-label="Edit note">
         <span class="note-text">${highlight(n.text, q)}</span>
-        <span class="note-meta">${esc(n.author || '')}${n.author ? ' · ' : ''}${esc(ago(n.createdAt))}${status}</span>
+        <span class="note-meta"><span class="by">${esc(n.author || '')}${n.author ? ' · ' : ''}${esc(ago(n.createdAt))}</span>${status}</span>
       </button>
       <span class="note-tags">
         ${p ? `<span class="pri" style="background:${esc(c.bg)};color:${esc(c.fg)}">${esc(p.name)}</span>` : ''}
@@ -468,6 +524,8 @@
   }
   function renderLists() {
     renderChips();
+    renderShow();
+    const layout = Skins.current.layout;
     const q = F.q.trim().toLowerCase();
     const filtering = !!q || F.pri.size > 0 || F.owner !== 'all' || F.due;
     const rank = (n) => (S.priorities[n.priorityId] ? S.priorities[n.priorityId].rank : 999);
@@ -483,6 +541,11 @@
 
     let total = 0;
     const blocks = [];
+    const ids = roots().map((l) => l.id);
+    if (layout === 'tabs' && !ids.includes(F.tab)) F.tab = ids[0];
+    if (F.only === undefined) F.only = ids[0];
+    const tabbed = layout === 'tabs' && !filtering; // one list at a time, unless searching or filtering
+    if (layout === 'tabs') renderTabs(filtering ? null : F.tab);
     const ownerOk = (l) => F.owner === 'all' || (F.owner === 'shared') === !!l.joint;
     // A sub-section, and its own sub-sections flattened beneath it.
     const subBlocks = (parent, prefix) => childrenOf(parent.id).flatMap((c) => {
@@ -498,7 +561,8 @@
       const count = own.length + subs.reduce((a, s) => a + s.ns.length, 0);
       if (filtering && !count) continue;
       total += count;
-      const open = filtering || !F.collapsed.has(l.id);
+      if (tabbed && l.id !== F.tab) continue;
+      const open = filtering || (layout === 'tabs' || (layout === 'accordion' ? F.only === l.id : !F.collapsed.has(l.id)));
       let body = '';
       if (open) {
         body += own.map((n) => noteRow(n, q)).join('');
@@ -509,12 +573,12 @@
           body += '</div>';
         }
       }
-      blocks.push(`<section class="section">
+      blocks.push(`<section class="section" data-tone="${toneOf(l.id)}">
         <div class="section-headrow">
           <button type="button" class="section-head" data-section="${esc(l.id)}" aria-expanded="${open}">
             <span class="name">${esc(l.name)}</span>
             <span class="tag ${l.joint ? 'shared' : 'personal'}">${l.joint ? 'Shared' : 'Personal'}</span>
-            <span class="count">${count}</span>
+            <span class="count" data-notes="${count === 1 ? 'note' : 'notes'}">${count}</span>
             <svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           ${moreBtn(l.id, l.name)}
@@ -525,7 +589,7 @@
     // Notes with no list (or a list that was deleted) are only visible to their author.
     const unfiled = all.filter((n) => (!n.listTypeId || !S.listTypes[n.listTypeId]) && match(n));
     // (Notes in deleted lists are in Recently deleted, not here.)
-    if (unfiled.length && F.owner !== 'shared') {
+    if (unfiled.length && F.owner !== 'shared') { // shown under every tab, as they have no list of their own
       total += unfiled.length;
       blocks.push(`<section class="section"><div class="section-head" style="cursor:default"><span class="name">Unfiled</span><span class="count">${unfiled.length}</span></div>
         <div class="section-body">${unfiled.map((n) => noteRow(n, q)).join('')}</div></section>`);
@@ -540,12 +604,50 @@
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
       Recently deleted</button>`);
     $('lists-body').innerHTML = blocks.join('');
+    if (layout === 'columns') inColumns();
     $('total-label').textContent = total + (total === 1 ? ' note' : ' notes');
   }
   function moreBtn(id, name) {
     return `<button type="button" class="icon-btn more" data-manage="${esc(id)}" aria-label="Options for ${esc(name)}">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>`;
   }
+  // Two columns of lists: each list goes under whichever column is shorter so far.
+  function inColumns() {
+    const sections = [...$('lists-body').querySelectorAll('.section')];
+    if (!sections.length) return;
+    const heights = sections.map((s) => s.offsetHeight);
+    const wrap = document.createElement('div');
+    wrap.className = 'cols';
+    wrap.innerHTML = '<div class="col"></div><div class="col"></div>';
+    const total = [0, 0];
+    sections[0].before(wrap);
+    sections.forEach((s, i) => {
+      const c = total[0] <= total[1] ? 0 : 1;
+      wrap.children[c].append(s);
+      total[c] += heights[i];
+    });
+  }
+  let shownTab;
+  function renderTabs(on) {
+    const nav = $('list-tabs');
+    nav.innerHTML = roots().map((l) => `<button type="button" class="tab" data-tab="${esc(l.id)}" aria-pressed="${l.id === on}">${esc(l.name)}</button>`).join('')
+      + `<button type="button" class="tab tab-add" data-new-list="1" aria-label="New list">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>`;
+    // Bring a newly chosen tab into view, but leave the row alone otherwise.
+    const tab = nav.querySelector('[aria-pressed="true"]');
+    if (tab && on !== shownTab) nav.scrollLeft = tab.offsetLeft - (nav.clientWidth - tab.offsetWidth) / 2;
+    shownTab = on;
+  }
+  $('list-tabs').addEventListener('click', (e) => {
+    if (e.target.closest('[data-new-list]')) return openListForm({ mode: 'new' });
+    const b = e.target.closest('[data-tab]');
+    if (!b) return;
+    F.tab = b.dataset.tab;
+    // A tab always shows its whole list, so it ends any search or filter.
+    if (F.q || F.owner !== 'all' || F.pri.size || F.due) { clearFilters(); F.q = $('search').value = ''; }
+    renderLists();
+    window.scrollTo(0, 0);
+  });
   $('lists-body').addEventListener('click', (e) => {
     const manage = e.target.closest('[data-manage]');
     if (manage) return openListMenu(manage.dataset.manage);
@@ -554,6 +656,8 @@
     const sec = e.target.closest('[data-section]');
     if (sec) {
       const id = sec.dataset.section;
+      if (Skins.current.layout === 'tabs') return; // the open list is chosen with the tabs
+      if (Skins.current.layout === 'accordion') { F.only = F.only === id ? null : id; renderLists(); return; }
       F.collapsed.has(id) ? F.collapsed.delete(id) : F.collapsed.add(id);
       localStorage.setItem('notes-collapsed', JSON.stringify([...F.collapsed]));
       renderLists();
@@ -673,6 +777,10 @@
       ok = await serverAction(() => api('POST', '/api/list-types', { name, parentId, sortOrder, personal: !parentId && $('list-personal').checked }),
         `Added "${name}"`);
       if (ok && parentId) { F.collapsed.delete(rootOf(parentId).id); }
+      if (ok) {
+        const added = lists().find((l) => l.name === name && (l.parentId || null) === parentId);
+        if (added) F.tab = F.only = rootOf(added.id).id; // show the list it went in
+      }
     }
     $('list-form-save').disabled = false;
     if (ok) { $('list-form-dialog').close(); renderLists(); }
@@ -687,6 +795,7 @@
   let editing = null;
   function openEdit(n) {
     editing = n.id;
+    setTone($('edit-dialog'), n.listTypeId && S.listTypes[n.listTypeId] ? toneOf(rootOf(n.listTypeId).id) : null);
     $('edit-text').value = n.text;
     fillSelect($('edit-list'), listOptions(), n.listTypeId);
     fillSelect($('edit-pri'), prios().map((p) => ({ id: p.id, label: p.name })), n.priorityId);
@@ -729,6 +838,12 @@
       <button type="button" class="link danger" data-pri-delete="${esc(p.id)}">Delete</button></div>`).join('');
 
     $('settings-body').innerHTML = `
+      <section class="card">
+        <h2 id="skin-title">Skin</h2>
+        <div class="skins" role="radiogroup" aria-labelledby="skin-title">${Skins.all.map(skinChoice).join('')}</div>
+        <p class="muted small">Changes the look on this phone only.</p>
+      </section>
+
       <section class="card">
         <h2>${esc(u.displayName)}</h2>
         <p class="muted">Signed in as <strong>${esc(u.username)}</strong>${u.isAdmin ? ' (admin)' : ''}. ${S.lastSync ? 'Last synced ' + esc(ago(S.lastSync).toLowerCase()) + '.' : ''}</p>
@@ -796,6 +911,19 @@
     if (u.isAdmin) renderServerInfo();
   }
 
+  // ---- skins (see skins.js)
+  function skinChoice(k) {
+    const [bg, ink, field, button] = k.mini;
+    return `<label class="skin"><input type="radio" name="skin" value="${k.id}"${k === Skins.current ? ' checked' : ''}>
+      <span class="skin-pic"><span class="skin-mini${k.square ? ' square' : ''}" style="background:${bg}">${[ink, ink, field, button].map((c) => `<i style="background:${c}"></i>`).join('')}</span></span>
+      <span class="skin-name">${k.name}</span></label>`;
+  }
+  function chooseSkin(id) {
+    Skins.choose(id);
+    clearFilters(); // skins show the filters in different ways, so start clean
+    Skins.paintBar('settings');
+  }
+
   // ---- server version and updates (admin)
   const RELEASE_URL = 'https://github.com/ArthXmas/Notes-server/releases/latest';
   async function renderServerInfo() {
@@ -840,6 +968,7 @@
   }
   $('settings-body').addEventListener('change', (e) => {
     if (e.target.id === 'update-file') uploadUpdate(e.target.files[0]);
+    if (e.target.name === 'skin') chooseSkin(e.target.value);
   });
 
   // ---------------------------------------------------------------- push notifications
