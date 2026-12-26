@@ -47,82 +47,97 @@ access and the phone needs signal (Tailscale isn't needed for the notification i
 
 ## Install on HexOS
 
-HexOS runs on TrueNAS, so it can run this as a custom Docker app. There are two ways to install it.
+Notes installs the same way as Travel Atlas and FilmRadar: a stock `node:22-alpine` image, and the app
+itself as **notes-server.zip** in the app's folder. There's no custom image to pull.
 
-### Option A: Install via YAML (no command line)
+### The app's folder
 
-1. On GitHub, open the repo's **Actions** tab and check that "Build server image" has run successfully.
-   It publishes the image to `ghcr.io/arthxmas/notes-server`.
-2. On GitHub, open your profile > **Packages** > `notes-server` > **Package settings**, and either
-   make the package public (it contains only the server code, no data or passwords). Registry
-   credentials added in TrueNAS didn't work for Install via YAML apps in testing, so public is the supported route.
-3. On the server, create a folder for the database, for example a dataset `apps/notes-server` on your pool,
-   using **Datasets > Add Dataset** with **Dataset Preset: Apps**. That lets TrueNAS's `apps` user (568)
-   write to it, and the YAML runs the server as that user.
-4. Open the TrueNAS web UI, then go to
-   **Apps > Discover Apps > ⋮ (next to Custom App) > Install via YAML**.
-5. Paste the contents of `docker-compose.hexos.yml`, replacing the Tailscale auth key and the
-   `/mnt/YOUR-POOL/...` path, name the app `notes-server`, and save.
-
-### Option B: Build on the server from a shell
-
-```sh
-git clone https://github.com/ArthXmas/Notes-server.git
-cd notes-server
-docker compose up -d --build
+```
+Notes-Server/                 (a dataset made with the "Apps" preset, mounted at /data)
+  notes-server.zip            the version to run
+  old/                        earlier zips, to go back to
+  app/                        the unpacked app (replaced on every update, never edit it)
+  server-data/                everything that's kept: notes.db, backups/, update bookkeeping
 ```
 
-The database is kept in `./data` next to the compose file.
+A zip never contains `server-data`, so updates never touch your notes.
+
+### First install
+
+1. Make a dataset for Notes with **Datasets > Add Dataset**, **Dataset Preset: Apps** (the YAML runs as
+   TrueNAS's apps user, 568).
+2. Download **notes-server.zip** from the [latest release](https://github.com/ArthXmas/Notes-server/releases/latest)
+   and copy it into that dataset.
+3. Get a Tailscale auth key at https://login.tailscale.com/admin/settings/keys.
+4. In TrueNAS: **Apps > Discover Apps > ⋮ (next to Custom App) > Install via YAML**. Name it `notes-server`,
+   paste `docker-compose.hexos.yml`, change the `x-folder` line to your dataset's path and put the key in
+   `TS_AUTHKEY`. Save.
+5. On the Tailscale machines page, disable key expiry for the new `notes` machine.
+
+On start, the YAML's command finds the newest `notes-server*.zip` in the folder. If its md5 differs from
+`server-data/unpacked` (or nothing is unpacked yet) it unpacks it into `app/`, keeping the previous copy in
+`app.old/`. A damaged zip is skipped and the installed version keeps running. With no zip and no app it
+logs "Copy notes-server.zip into this app's folder" and retries every minute. Then `app/src/start.js` backs
+up the database if this version hasn't run before, and starts the server.
+
+### Moving from the earlier image-based install
+
+Edit the existing app (**Apps > notes-server > Edit**) rather than deleting it, so its Tailscale login and
+the `notes` address are kept. Stop it, copy notes-server.zip into the same folder, paste the new YAML with
+the same folder path, and start it. On first start `notes.db` (with its `-wal`/`-shm` files and any
+`backups/`) is moved into `server-data/`, then backed up.
 
 ### Check it works
 
 From any device on your tailnet, open `https://notes.<your-tailnet>.ts.net/api/health`.
 You should see `{"ok":true,...}`.
 
+### Building it yourself instead
+
+`docker compose up -d --build` with the repo's `docker-compose.yml` builds and runs an image (data in
+`./data`). Updating from Settings is off there, since there is no zip to unpack.
+
 ## Tailscale
 
 The HexOS YAML runs a Tailscale sidecar next to the server (the same pattern as FilmRadar), so the
-server itself doesn't need to be on Tailscale.
+server itself doesn't need to be on Tailscale. The login is kept in the `tailscale-state` volume, so
+`TS_AUTHKEY` is only used on first install. Phones use `https://notes.<your-tailnet>.ts.net` (Tailscale
+serve, with a real certificate). `http://notes:8080` also works from computers on the tailnet.
 
-1. Generate an auth key at https://login.tailscale.com/admin/settings/keys and paste it into `TS_AUTHKEY`.
-2. After install, a machine called `notes` appears. Disable its key expiry in the admin console.
-3. Phones use `https://notes.<your-tailnet>.ts.net` (Tailscale serve, with a real certificate).
-   `http://notes:8080` also works from computers on the tailnet.
+## Updating
 
-## Updating (zip, like FilmRadar)
+Every push to `main` publishes **notes-server.zip** on the
+[latest release](https://github.com/ArthXmas/Notes-server/releases/latest). CI builds it with its packages
+installed inside `node:22-alpine` (so the compiled database driver matches) and runs it the way HexOS does
+before publishing.
 
-Every build on `main` publishes **notes-server.zip** on the
-[latest release](https://github.com/ArthXmas/Notes-server/releases/latest). To update:
+- **By hand (like FilmRadar):** stop the app in TrueNAS, move the old `notes-server.zip` into `old/`, copy in
+  the new one, and start the app. If the release notes say the YAML changed, paste the new YAML first.
+- **From the app:** Settings > Server > **Upload update zip** (admin only). The zip is saved in the folder,
+  older zips move to `old/`, and the server restarts to unpack it.
+- **Undo:** stop the app, move the current zip out and put the old one back from `old/`, start. Your notes stay.
 
-- **From the app:** Settings > Server > **Upload update zip** (admin only). The server saves it in the data
-  folder and restarts.
-- **Or by hand:** copy the zip into the data folder (any name starting `notes-server` and ending `.zip`)
-  and restart the app in TrueNAS.
-
-On start, `src/launcher.js` looks for the newest `notes-server*.zip` in the data folder. If it's new, it
-backs up the database to `backups/` (the last 10 are kept), unpacks the zip into `app/` (the previous copy
-stays in `app.old/`) and runs it. `notes.db` itself is never touched, so all lists and notes are kept. If the
-update won't start, the version built into the image runs instead. Whichever is newer wins, the zip or the
-image, so pulling a newer image also still works. An update that adds a new npm package needs a new image.
-
+## Settings
 
 | Variable | Default | What it does |
 |---|---|---|
 | `PORT` | `8080` | Port inside the container |
-| `DATA_DIR` | `/data` | Where `notes.db` is stored |
+| `APP_FOLDER` | `/data` | The app's folder: update zips, `app/`, `old/` and `server-data/` |
+| `DATA_DIR` | `APP_FOLDER/server-data` | Where `notes.db` and `backups/` are kept (`./data` when run with `npm start`) |
 | `ALLOW_REGISTRATION` | `false` | `true` lets anyone who can reach the server create an account |
 | `JWT_SECRET` | generated | Secret for sign-in tokens. Generated once and stored in the database if empty |
 | `TOKEN_LIFETIME` | `180d` | With **Keep me signed in** (on by default): how long a sign-in lasts if the phone isn't used. The app renews it daily while in use |
 | `SHORT_TOKEN_LIFETIME` | `12h` | Without **Keep me signed in**: the sign-in also ends when the app is closed |
 | `VAPID_SUBJECT` | repo URL | Contact URL or `mailto:` sent to push services with reminders |
 | `TZ` | UTC | Time zone used in reminder text (the HexOS YAML sets `Europe/London`) |
-| `ALLOW_CODE_UPDATES` | `true` | `false` turns off uploading update zips from Settings (copying a zip into the data folder still works) |
+| `ALLOW_CODE_UPDATES` | `true` | `false` turns off uploading update zips in Settings (copying a zip into the folder still works) |
 
 ## Backups
 
-Everything lives in `notes.db` (plus `-wal`/`-shm` files while running) in the data folder. Include
-that folder in your TrueNAS snapshot or backup schedule. Every zip update also saves a copy first in
-`backups/notes-<date>-before-update.db`; to roll back, stop the app and copy one over `notes.db`.
+Kept in `server-data/backups/`: one a day while the app runs (`daily-<date>.db`, last 14 kept) and one
+before each new version starts for the first time (`before-update-<time>.db`, last 5 kept). Each is a
+complete database. To roll back: stop the app, copy one over `server-data/notes.db`, start it. Also
+include the folder in your TrueNAS snapshot schedule.
 
 ## API
 

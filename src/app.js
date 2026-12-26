@@ -8,6 +8,8 @@ const webpush = require('web-push');
 const fs = require('fs');
 const path = require('path');
 const { open } = require('./db');
+const { listBackups } = require('./backups');
+const { readUpdateZip } = require('./update-zip');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
@@ -33,8 +35,12 @@ function createApp({
   jwtSecret = process.env.JWT_SECRET,
   allowRegistration = process.env.ALLOW_REGISTRATION === 'true',
   pushSend = null, // tests pass a fake; normally web-push sends through Apple / Google push services
-  updateDir = dataDir === ':memory:' ? null : dataDir, // where uploaded update zips are saved
-  onUpdateSaved = () => {}, // the server restarts itself here so the launcher unpacks the update
+  // The app's folder on the server, where update zips go. Uploads are only possible when this copy of
+  // the app was unpacked from a zip into <folder>/app (the HexOS install), since only then does a
+  // restart pick the new zip up.
+  appFolder = process.env.APP_FOLDER || null,
+  zipInstall = !!appFolder && path.resolve(__dirname, '..') === path.resolve(appFolder, 'app'),
+  onUpdateSaved = () => {}, // the server exits here; Docker restarts it and the YAML unpacks the new zip
 } = {}) {
   const store = open(dataDir);
   const { db, nextVersion, currentVersion, getMeta, setMeta } = store;
@@ -650,33 +656,39 @@ function createApp({
   let build = {};
   try { build = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'build.json'), 'utf8')); } catch { /* local run */ }
   const pkg = require('../package.json');
-  const updatesAllowed = process.env.ALLOW_CODE_UPDATES !== 'false' && !!updateDir;
+  const updatesAllowed = process.env.ALLOW_CODE_UPDATES !== 'false' && zipInstall;
 
   app.get('/api/admin/server', adminOnly, route(() => {
-    let backups = [];
-    try { backups = fs.readdirSync(path.join(updateDir, 'backups')).filter((f) => f.endsWith('.db')).sort().reverse(); } catch { /* none yet */ }
+    const backups = dataDir === ':memory:' ? [] : listBackups(dataDir);
     return {
       version: pkg.version, builtAt: build.builtAt || null, commit: build.commit || null,
-      runningFrom: process.env.NOTES_APP_DIR && process.env.NOTES_APP_DIR.startsWith(updateDir || '\0') ? 'zip' : 'image',
-      updatesAllowed, backups: backups.slice(0, 10),
+      runningFrom: zipInstall ? 'zip' : 'image',
+      updatesAllowed, backups: backups.slice(0, 20),
     };
   }));
 
-  // Upload a notes-server zip (from GitHub Releases). It's saved in the data folder and the server
-  // restarts; on start the launcher backs up the database and switches to the new version.
+  // Upload a notes-server zip (from GitHub Releases). It's saved in the app's folder, earlier zips
+  // move to old/ (to go back to), and the server restarts; the YAML then unpacks the new zip and
+  // the database is backed up before the new version starts.
   app.post('/api/admin/update', adminOnly,
     express.raw({ type: () => true, limit: '40mb' }),
     route((req) => {
       if (!updatesAllowed) throw new HttpError(403, 'Updates from the app are turned off on this server (ALLOW_CODE_UPDATES=false).');
       if (!Buffer.isBuffer(req.body) || !req.body.length) throw new HttpError(400, 'No file received');
-      const { readUpdateZip } = require('./launcher');
       try { readUpdateZip(req.body); } catch (e) { throw new HttpError(400, e.message); }
       const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
-      const file = path.join(updateDir, `notes-server-${stamp}.zip`);
+      const file = path.join(appFolder, `notes-server-${stamp}.zip`);
       fs.writeFileSync(file, req.body);
-      // Only the newest zip is used; tidy away older ones.
-      for (const f of fs.readdirSync(updateDir)) {
-        if (/^notes-server.*\.zip$/i.test(f) && path.join(updateDir, f) !== file) fs.rmSync(path.join(updateDir, f), { force: true });
+      // The newest zip is the one that runs; keep the others in old/ so an update can be undone.
+      for (const f of fs.readdirSync(appFolder)) {
+        if (!/^notes-server.*\.zip$/i.test(f) || path.join(appFolder, f) === file) continue;
+        try {
+          fs.mkdirSync(path.join(appFolder, 'old'), { recursive: true });
+          fs.renameSync(path.join(appFolder, f), path.join(appFolder, 'old', f));
+        } catch (e) {
+          // Still fine: the new zip is newer, so it's the one unpacked.
+          console.warn(`Couldn't move ${f} to old/:`, e.message);
+        }
       }
       setTimeout(onUpdateSaved, 300);
       return { ok: true, restarting: true };

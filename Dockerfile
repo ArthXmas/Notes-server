@@ -19,6 +19,6 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
   CMD node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
-# Update zips are unpacked into /data/app and use the modules installed here.
-ENV NODE_PATH=/app/node_modules
-CMD ["node", "src/launcher.js"]
+# Data is kept in /data/server-data (an older /data/notes.db is moved there on first start).
+ENV APP_FOLDER=/data
+CMD ["node", "src/start.js"]
