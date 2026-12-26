@@ -1,32 +1,67 @@
-# Paste this into HexOS / TrueNAS: Apps > Discover Apps > ⋮ (next to Custom App) > Install via YAML.
-# Same pattern as FilmRadar: a Tailscale sidecar gives the app its own tailnet machine ("notes")
-# with an https://notes.<tailnet>.ts.net address. Replace the auth key and the data path before installing.
-# The data path should be a dataset created with the "Apps" dataset preset (writable by the apps user, 568).
-# The "updater" service installs new versions by itself: once an hour it checks for a new notes-server image
-# and, if there is one, restarts notes-server on it (the database is backed up first). It only touches
-# containers labelled with scope "notes", so FilmRadar and other apps are left alone.
-# To go back to manual updates, change the enable label on notes-server to "false".
-# Another updater on the same server (e.g. the finance app's) must have its own --scope, or --scope none,
-# otherwise Watchtower treats it as a duplicate: an unscoped updater stops other updaters and updates every
-# labelled container, Notes included.
+# Notes for HexOS / TrueNAS. Install once: Apps > Discover Apps > ⋮ (next to Custom App) > Install via YAML.
+# Works like Travel Atlas and FilmRadar: a stock Node image, and the app itself comes as a zip that you
+# copy into the app's folder.
+#
+# Edit ONE line before installing: the folder path on the next line. Use a dataset made with the "Apps"
+# preset. If Notes is already installed, keep the same folder: the existing notes are moved into
+# server-data the first time this starts, and nothing is lost.
+x-folder: &folder "/mnt/HDDs-2/Applications/Notes-Server"
+#
+# On first install only, also put a Tailscale auth key in TS_AUTHKEY below. After that the Tailscale
+# login is kept in the tailscale-state volume and the key isn't used again.
+#
+# Updating: stop the app, move the old notes-server.zip into the folder's "old" folder, copy in the new
+# notes-server.zip (from https://github.com/ArthXmas/Notes-server/releases/latest), start the app.
+# Or, as the admin, upload the zip in Notes > Settings > Server. Your notes live in server-data, which
+# a zip never contains, and the database is backed up before each new version starts.
 services:
   notes-server:
-    image: ghcr.io/arthxmas/notes-server:latest
+    image: node:22-alpine
     user: "568:568"
     depends_on:
       - tailscale
     environment:
       ALLOW_REGISTRATION: "false"
+      APP_FOLDER: /data
+      DATA_DIR: /data/server-data
+      NODE_ENV: production
+      PORT: "8080"
       TZ: Europe/London
-    labels:
-      com.centurylinklabs.watchtower.enable: "true"
-      com.centurylinklabs.watchtower.scope: notes
     network_mode: service:tailscale
     restart: unless-stopped
     volumes:
-      - source: /mnt/YOUR-POOL/apps/notes-server
+      - type: bind
+        source: *folder
         target: /data
-        type: bind
+    working_dir: /data
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        cd /data
+        mkdir -p server-data
+        ZIP=$$(ls -t notes-server*.zip 2>/dev/null | head -n 1)
+        if [ -n "$$ZIP" ]; then
+          SUM=$$(md5sum "$$ZIP" | cut -d ' ' -f 1)
+          if [ "$$SUM" != "$$(cat server-data/unpacked 2>/dev/null)" ] || [ ! -f app/src/start.js ]; then
+            echo "Unpacking $$ZIP"
+            rm -rf app.new
+            if unzip -q "$$ZIP" -d app.new && [ -f app.new/src/start.js ]; then
+              rm -rf app.old
+              if [ -d app ]; then mv app app.old; fi
+              mv app.new app
+              echo "$$SUM" > server-data/unpacked
+            else
+              rm -rf app.new
+              echo "$$ZIP is damaged or isn't a Notes zip. Keeping the version already installed."
+            fi
+          fi
+        fi
+        if [ ! -f app/src/start.js ]; then
+          echo "Notes isn't installed yet. Copy notes-server.zip into this app's folder, then restart the app."
+          sleep 60
+          exit 1
+        fi
+        exec node app/src/start.js
   tailscale:
     image: tailscale/tailscale:stable
     environment:
@@ -44,16 +79,6 @@ services:
     restart: unless-stopped
     volumes:
       - tailscale-state:/var/lib/tailscale
-  updater:
-    image: nickfedor/watchtower:latest
-    command: --interval 3600 --label-enable --scope notes --cleanup
-    labels:
-      com.centurylinklabs.watchtower.scope: notes
-    environment:
-      TZ: Europe/London
-    restart: unless-stopped
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
 configs:
   serve:
     content: |

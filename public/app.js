@@ -805,8 +805,8 @@
     try { info = await api('GET', '/api/admin/server'); } catch (e) { el.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
     const built = info.builtAt ? `built ${new Date(info.builtAt).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` : 'local build';
     el.innerHTML = `
-      <p>Version ${esc(info.version)}, ${esc(built)}${info.commit ? ` (${esc(info.commit)})` : ''}. Running from the ${info.runningFrom === 'zip' ? 'update zip' : 'server image'}.</p>
-      <p class="muted">If the automatic updater is set up on the server, new versions install themselves within an hour. Your lists and notes are kept through every update, and the database is backed up first${info.backups.length ? ` (${info.backups.length} backup${info.backups.length === 1 ? '' : 's'} so far)` : ''}.</p>
+      <p>Version ${esc(info.version)}, ${esc(built)}${info.commit ? ` (${esc(info.commit)})` : ''}. Running from ${info.runningFrom === 'zip' ? 'notes-server.zip' : 'a server image'}.</p>
+      <p class="muted">Your lists and notes are kept through every update. The database is backed up every day and before each new version${info.backups.length ? ` (${info.backups.length} backup${info.backups.length === 1 ? '' : 's'} kept)` : ''}.</p>
       ${info.updatesAllowed ? `
       <ol class="steps">
         <li>Download <strong>notes-server.zip</strong> from the <a href="${RELEASE_URL}" target="_blank" rel="noopener">latest release</a>.</li>
@@ -814,8 +814,8 @@
       </ol>
       <label class="btn-secondary file-btn" for="update-file">Upload update zip</label>
       <input type="file" id="update-file" accept=".zip,application/zip" class="visually-hidden">
-      <p class="muted small">Or copy the zip into the app's data folder on the server and restart the app.</p>`
-    : '<p class="muted">Updating from the app is turned off on this server. Copy the zip into the data folder and restart the app instead.</p>'}`;
+      <p class="muted small">Or in TrueNAS: stop the app, move the old zip into the folder's <strong>old</strong> folder, copy in the new zip, and start the app.</p>`
+    : `<p class="muted">${info.runningFrom === 'zip' ? 'Updating from the app is turned off on this server.' : 'This server runs from an image, so update it from TrueNAS.'} In TrueNAS: stop the app, move the old zip into the folder's <strong>old</strong> folder, copy in the new zip from the <a href="${RELEASE_URL}" target="_blank" rel="noopener">latest release</a>, and start the app.</p>`}`;
   }
   async function uploadUpdate(file) {
     if (!file) return;

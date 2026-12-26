@@ -1,124 +1,130 @@
 'use strict';
-
+// The HexOS install: the YAML's start command unpacks the newest zip, start.js moves old data into
+// server-data and backs up, and Settings > Server can upload a new zip.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const AdmZip = require('adm-zip');
-const { createApp } = require('../src/app');
+const Database = require('better-sqlite3');
 
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-update-'));
-let server, base, restarts = 0, token;
+const ROOT = path.join(__dirname, '..');
+const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-folder-'));
+after(() => fs.rmSync(folder, { recursive: true, force: true }));
 
-function makeZip({ folder = '', builtAt = '2099-01-01T00:00:00Z', serverJs } = {}) {
-  const z = new AdmZip();
-  z.addFile(`${folder}src/server.js`, Buffer.from(serverJs || "require('fs').writeFileSync(process.env.DATA_DIR + '/started-from', process.env.NOTES_APP_DIR);"));
-  z.addFile(`${folder}build.json`, Buffer.from(JSON.stringify({ builtAt })));
-  z.addFile(`${folder}public/index.html`, Buffer.from('<p>new</p>'));
-  return z.toBuffer();
+// The start command exactly as written in docker-compose.hexos.yml, pointed at a temp folder.
+function yamlStartScript() {
+  const yaml = fs.readFileSync(path.join(ROOT, 'docker-compose.hexos.yml'), 'utf8');
+  const block = yaml.split('    command:\n      - |\n')[1].split('\n  tailscale:')[0];
+  return block.split('\n').map((l) => l.replace(/^ {8}/, '')).join('\n')
+    .replace(/\$\$/g, '$').replace('cd /data', `cd '${folder}'`);
 }
 
-before(async () => {
-  const app = createApp({ dataDir, jwtSecret: 'test-secret', onUpdateSaved: () => restarts++ });
-  server = app.listen(0);
-  await new Promise((r) => server.once('listening', r));
-  base = `http://127.0.0.1:${server.address().port}`;
-  const r = await fetch(base + '/api/auth/register', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ username: 'arthur', password: 'password123' }),
-  });
-  token = (await r.json()).token;
-});
-after(() => { server.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+function makeZip(name, { builtAt = new Date().toISOString(), broken = false } = {}) {
+  const z = new AdmZip();
+  for (const dir of ['src', 'public']) z.addLocalFolder(path.join(ROOT, dir), dir);
+  z.addLocalFile(path.join(ROOT, 'package.json'));
+  z.addFile('build.json', Buffer.from(JSON.stringify({ version: 'test', builtAt, commit: name })));
+  let buf = z.toBuffer();
+  if (broken) buf = buf.subarray(0, Math.floor(buf.length / 2));
+  fs.writeFileSync(path.join(folder, name), buf);
+  return buf;
+}
 
-const upload = (buf, t = token) => fetch(base + '/api/admin/update', {
-  method: 'POST', headers: { 'content-type': 'application/zip', authorization: `Bearer ${t}` }, body: buf,
-});
-
-test('admin can see the server version', async () => {
-  const r = await fetch(base + '/api/admin/server', { headers: { authorization: `Bearer ${token}` } });
-  const b = await r.json();
-  assert.strictEqual(r.status, 200);
-  assert.strictEqual(b.updatesAllowed, true);
-  assert.strictEqual(b.runningFrom, 'image');
-  assert.ok(b.version);
-});
-
-test('rejects files that are not a notes-server update', async () => {
-  let r = await upload(Buffer.from('hello'));
-  assert.strictEqual(r.status, 400);
-  const other = new AdmZip(); other.addFile('readme.txt', Buffer.from('x'));
-  r = await upload(other.toBuffer());
-  assert.strictEqual(r.status, 400);
-  assert.match((await r.json()).error, /src\/server\.js/);
-  // adm-zip cleans paths when adding, so write a safe name and swap in "../" afterwards.
-  const bad = new AdmZip(); bad.addFile('src/server.js', Buffer.from('')); bad.addFile('zz/evil.js', Buffer.from('x'));
-  r = await upload(Buffer.from(bad.toBuffer().toString('latin1').split('zz/evil.js').join('../evil.js'), 'latin1'));
-  assert.strictEqual(r.status, 400);
-  assert.strictEqual(restarts, 0);
-});
-
-test('saves an uploaded update, keeps only the newest, and asks the server to restart', async () => {
-  fs.writeFileSync(path.join(dataDir, 'notes-server-old.zip'), 'old');
-  const r = await upload(makeZip({ folder: 'notes-server/' }));
-  assert.strictEqual(r.status, 200);
-  const zips = fs.readdirSync(dataDir).filter((f) => f.endsWith('.zip'));
-  assert.strictEqual(zips.length, 1);
-  assert.notStrictEqual(zips[0], 'notes-server-old.zip');
-  await new Promise((res) => setTimeout(res, 400));
-  assert.strictEqual(restarts, 1);
-});
-
-test('launcher backs up the database, unpacks the zip and starts it, keeping notes.db', () => {
-  const dbBefore = fs.readFileSync(path.join(dataDir, 'notes.db'));
-  const run = () => execFileSync(process.execPath, [path.join(__dirname, '..', 'src', 'launcher.js')], {
-    env: { ...process.env, DATA_DIR: dataDir }, encoding: 'utf8',
-  });
-  const out = run();
-  assert.match(out, /New update found/);
-  assert.strictEqual(fs.readFileSync(path.join(dataDir, 'started-from'), 'utf8'), path.join(dataDir, 'app'));
-  assert.ok(fs.existsSync(path.join(dataDir, 'app', 'public', 'index.html')));
-  const backups = fs.readdirSync(path.join(dataDir, 'backups'));
-  assert.strictEqual(backups.length, 1);
-  assert.ok(fs.statSync(path.join(dataDir, 'backups', backups[0])).size > 0);
-  assert.ok(fs.readFileSync(path.join(dataDir, 'notes.db')).length >= dbBefore.length * 0.5, 'database left in place');
-  // A second start doesn't unpack or back up again.
-  assert.doesNotMatch(run(), /New update found/);
-  assert.strictEqual(fs.readdirSync(path.join(dataDir, 'backups')).length, 1);
-});
-
-test('a new version arriving any other way (like a new image) is backed up once before it starts', () => {
-  const run = () => execFileSync(process.execPath, [path.join(__dirname, '..', 'src', 'launcher.js')], {
-    env: { ...process.env, DATA_DIR: dataDir }, encoding: 'utf8',
-  });
-  const count = () => fs.readdirSync(path.join(dataDir, 'backups')).length;
-  const before = count();
-  // Pretend an older version ran last time, as after the updater pulls a new image.
-  fs.writeFileSync(path.join(dataDir, '.last-version'), '2020-01-01T00:00:00Z old\n');
-  assert.match(run(), /New version .* database backed up/);
-  assert.strictEqual(count(), before + 1);
-  run();
-  assert.strictEqual(count(), before + 1, 'no second backup for the same version');
-});
-
-test('launcher falls back to the built-in version if the update fails to start', () => {
-  fs.rmSync(path.join(dataDir, 'started-from'), { force: true });
-  for (const f of fs.readdirSync(dataDir)) if (f.endsWith('.zip')) fs.rmSync(path.join(dataDir, f));
-  fs.writeFileSync(path.join(dataDir, 'notes-server-broken.zip'), makeZip({ serverJs: "throw new Error('boom')" }));
-  // Point the built-in copy at a stub so the test doesn't start a real server.
-  const out = execFileSync(process.execPath, ['-e', `
-    const Module = require('module'); const orig = Module._load;
-    Module._load = function (req, parent, isMain) {
-      if (req === ${JSON.stringify(path.join(__dirname, '..', 'src', 'server.js'))}) { console.log('BUILT-IN STARTED'); return {}; }
-      return orig.apply(this, arguments);
+// Runs the start command until the server says it's listening (or the script ends), then stops it.
+function start({ port = 0 } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn('sh', ['-c', yamlStartScript()], {
+      env: { ...process.env, APP_FOLDER: folder, DATA_DIR: path.join(folder, 'server-data'), PORT: String(port), NODE_PATH: path.join(ROOT, 'node_modules') },
+    });
+    let out = '';
+    const done = () => { child.kill('SIGTERM'); };
+    const onData = (d) => {
+      out += d;
+      const m = out.match(/listening on port (\d+)/);
+      if (m && !child.port) { child.port = Number(m[1]); resolve({ out, child, stop: () => new Promise((r) => { child.once('exit', r); done(); }) }); }
     };
-    process.argv[1] = ${JSON.stringify(path.join(__dirname, '..', 'src', 'launcher.js'))};
-    require.main = undefined;
-    const l = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'launcher.js'))});
-    l.main();
-  `], { env: { ...process.env, DATA_DIR: dataDir }, encoding: 'utf8' });
-  assert.match(out, /failed to start/);
-  assert.match(out, /BUILT-IN STARTED/);
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    child.once('exit', () => resolve({ out, child, stop: async () => {} }));
+  });
+}
+
+test('an existing install keeps its notes: notes.db moves into server-data and is backed up', async () => {
+  // The old layout: notes.db at the top of the folder, with a note in it.
+  const db = new Database(path.join(folder, 'notes.db'));
+  db.exec("CREATE TABLE keepme(x TEXT); INSERT INTO keepme VALUES ('my list');");
+  db.close();
+  makeZip('notes-server.zip');
+  const s = await start();
+  await s.stop();
+  assert.match(s.out, /Unpacking notes-server\.zip/);
+  assert.match(s.out, /Moved the existing notes database/);
+  assert.ok(!fs.existsSync(path.join(folder, 'notes.db')));
+  const moved = new Database(path.join(folder, 'server-data', 'notes.db'));
+  assert.strictEqual(moved.prepare('SELECT x FROM keepme').get().x, 'my list');
+  assert.ok(moved.prepare("SELECT name FROM sqlite_master WHERE name = 'notes'").get(), 'app tables added alongside');
+  moved.close();
+  const backups = fs.readdirSync(path.join(folder, 'server-data', 'backups'));
+  assert.ok(backups.some((f) => f.startsWith('before-update-')));
+});
+
+test('a restart with the same zip does not unpack or back up again', async () => {
+  const count = () => fs.readdirSync(path.join(folder, 'server-data', 'backups')).filter((f) => f.startsWith('before-update-')).length;
+  const before = count();
+  const s = await start();
+  await s.stop();
+  assert.doesNotMatch(s.out, /Unpacking/);
+  assert.strictEqual(count(), before);
+});
+
+test('a damaged zip is ignored and the installed version keeps running', async () => {
+  fs.renameSync(path.join(folder, 'notes-server.zip'), path.join(folder, 'notes-server-good.zip'));
+  await new Promise((r) => setTimeout(r, 20));
+  makeZip('notes-server-broken.zip', { broken: true });
+  const s = await start();
+  await s.stop();
+  assert.match(s.out, /damaged/);
+  assert.match(s.out, /listening/);
+  fs.rmSync(path.join(folder, 'notes-server-broken.zip'));
+});
+
+test('with no zip and no app, it says what to do', async () => {
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-empty-'));
+  const script = yamlStartScript().replace(`cd '${folder}'`, `cd '${empty}'`).replace('sleep 60', 'sleep 0');
+  let out = '';
+  try { execFileSync('sh', ['-c', script], { encoding: 'utf8' }); } catch (e) { out = e.stdout; }
+  assert.match(out, /Copy notes-server\.zip into this app's folder/);
+  fs.rmSync(empty, { recursive: true, force: true });
+});
+
+test('a new version is unpacked, backed up first, and the previous zip can be uploaded from Settings', async () => {
+  const s = await start();
+  const base = `http://127.0.0.1:${s.child.port}`;
+  const j = (r) => r.json();
+  const reg = await fetch(base + '/api/auth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'arthur', password: 'password123' }) }).then(j);
+  const auth = { authorization: `Bearer ${reg.token}` };
+  const info = await fetch(base + '/api/admin/server', { headers: auth }).then(j);
+  assert.strictEqual(info.runningFrom, 'zip');
+  assert.strictEqual(info.updatesAllowed, true);
+  // Not a Notes zip
+  const other = new AdmZip(); other.addFile('readme.txt', Buffer.from('x'));
+  assert.strictEqual((await fetch(base + '/api/admin/update', { method: 'POST', headers: { ...auth, 'content-type': 'application/zip' }, body: other.toBuffer() })).status, 400);
+  // A real one: saved, the earlier zip goes to old/, and the server exits to restart.
+  const z = new AdmZip(path.join(folder, 'notes-server-good.zip'));
+  z.updateFile('build.json', Buffer.from(JSON.stringify({ version: 'test', builtAt: new Date().toISOString(), commit: 'newer' })));
+  const exited = new Promise((r) => s.child.once('exit', r));
+  const up = await fetch(base + '/api/admin/update', { method: 'POST', headers: { ...auth, 'content-type': 'application/zip' }, body: z.toBuffer() });
+  assert.strictEqual(up.status, 200);
+  await exited;
+  assert.deepStrictEqual(fs.readdirSync(path.join(folder, 'old')), ['notes-server-good.zip']);
+  const backupsBefore = fs.readdirSync(path.join(folder, 'server-data', 'backups')).length;
+  const s2 = await start();
+  await s2.stop();
+  assert.match(s2.out, /Unpacking notes-server-\d/);
+  assert.match(s2.out, /New version .*newer/);
+  assert.strictEqual(fs.readdirSync(path.join(folder, 'server-data', 'backups')).length, backupsBefore + 1);
+  assert.ok(fs.existsSync(path.join(folder, 'server-data', 'notes.db')));
 });
